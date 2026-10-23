@@ -260,11 +260,9 @@ function ScoreDetails({ result }: { result: MriResult }) {
 function ModelDetails({ result }: { result: MriResult }) {
   const card = result.model_card;
   const cv = card?.cross_validated;
-  const people = card?.training_people;
   const rows: [string, ReactNode][] = [
     ["Model", `${modelSetLabel(result.model_set)} · ${result.model_version ?? "—"}`],
   ];
-  if (people) rows.push(["Trained on", `${people.total} people (${people.pd} PD, ${people.control} controls)`]);
   if (cv) {
     rows.push(["AUC on unseen people", `${cv.auc_mean.toFixed(2)} (95% CI ${cv.auc_ci[0].toFixed(2)}–${cv.auc_ci[1].toFixed(2)})`]);
     rows.push([
