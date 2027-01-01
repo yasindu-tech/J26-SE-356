@@ -107,3 +107,17 @@ def test_dti_names_outside_the_scheme_fail(name: str) -> None:
 
 def test_dti_datscan_name_still_banned() -> None:
     assert rule_for("dti_datscan_putamen") == R_DAT_QSM
+
+
+def test_feature_set_fs2_region_names_pass() -> None:
+    check_mri_features(
+        ["L_amygdala_grey_frac", "R_hippocampus_t1_mean", "dti_L_accumbens_md_mean"]
+    )
+    with pytest.raises(MriContractError):
+        check_mri_features(["L_cerebellum_grey_frac"])  # not a known region
+
+
+def test_feature_set_fs3_nigra_names_pass() -> None:
+    check_mri_features(["dti_L_SNc_fa_wmean", "dti_R_SN_md_wmean", "dti_L_SNr_fa_wmean"])
+    with pytest.raises(MriContractError):
+        check_mri_features(["dti_L_RN_fa_wmean"])  # red nucleus is not in the feature set

@@ -63,7 +63,11 @@ def test_track_record_counts_how_often_each_lean_was_right(tmp_path: Path) -> No
     run = tmp_path / "r1"
     run.mkdir()
     pd.DataFrame(
-        {"subject": list("abcdef"), "y": [1, 1, 0, 0, 0, 1], "lgbm_t1": [0.9, 0.6, 0.7, 0.2, 0.4, 0.3]}
+        {
+            "subject": list("abcdef"),
+            "y": [1, 1, 0, 0, 0, 1],
+            "lgbm_t1": [0.9, 0.6, 0.7, 0.2, 0.4, 0.3],
+        }
     ).to_csv(run / "predictions_t1.csv", index=False)
     tr = mb.track_record("t1", "r1", tmp_path)
     assert tr["leans_pd"] == {"n": 3, "correct": 2}  # 0.9 PD, 0.6 PD, 0.7 control
@@ -76,10 +80,16 @@ def test_explanation_checks_summary_comes_from_the_newest_run_of_the_set(tmp_pat
         d = tmp_path / name
         d.mkdir()
         payload = {
-            "set": set_name, "people": 37,
+            "set": set_name,
+            "people": 37,
             "deletion": {"passed": passed, "mean_top_minus_random": 0.2, "ci_95": [0.1, 0.3]},
-            "stability": {"mean_spearman": 0.6, "spearman_ci_95": [0.5, 0.7], "meets_target": False,
-                          "mean_top5_overlap": 0.4, "top5_overlap_by_chance": 0.05},
+            "stability": {
+                "mean_spearman": 0.6,
+                "spearman_ci_95": [0.5, 0.7],
+                "meets_target": False,
+                "mean_top5_overlap": 0.4,
+                "top5_overlap_by_chance": 0.05,
+            },
         }
         (d / "explain_checks.json").write_text(json.dumps(payload))
 
@@ -151,3 +161,88 @@ def test_choose_uses_everything_that_was_uploaded(tmp_path: Path) -> None:
     assert b.choose({"dti"}) is b.sets["dti"]
     assert b.choose(set()) is None
     assert mb.Bundle("v", {"t1": s}).choose({"t1", "dti"}) is s  # no paired model: T1 alone
+
+
+# ------------------------------------------------------------------ feature set and run record
+
+
+def test_bundle_keeps_feature_set_and_run_and_names_its_strength_table(tmp_path: Path) -> None:
+    _, s = small_set(tmp_path)
+    b = mb.Bundle("v2", {"t1": s}, "now", "abc", "fs3", {"t1": "20261230_002742"})
+    mb.save_bundle(b, tmp_path)
+    loaded = mb.load_bundle(root=tmp_path)
+    assert loaded.feature_set == "fs3" and loaded.runs == {"t1": "20261230_002742"}
+    assert loaded.fusion_model_version("t1") == "mri-fs3-t1-20261230_002742"
+    assert loaded.fusion_model_version("paired") is None  # no run recorded, no table key
+
+
+def test_old_bundle_without_feature_set_loads_as_fs1(tmp_path: Path) -> None:
+    _, s = small_set(tmp_path)
+    out = mb.save_bundle(mb.Bundle("old", {"t1": s}), tmp_path)
+    body = json.loads((out / "bundle.json").read_text())
+    body["schema_version"] = "mri-bundle/1"
+    body.pop("feature_set"), body.pop("runs")
+    _rewrite(out, body)
+    assert mb.load_bundle(out).feature_set == "fs1"
+
+
+def test_new_bundle_without_feature_set_is_refused(tmp_path: Path) -> None:
+    _, s = small_set(tmp_path)
+    out = mb.save_bundle(mb.Bundle("new", {"t1": s}), tmp_path)
+    body = json.loads((out / "bundle.json").read_text())
+    body.pop("feature_set")
+    _rewrite(out, body)
+    with pytest.raises(mb.BundleError, match="feature set"):
+        mb.load_bundle(out)
+
+
+def _rewrite(out: Path, body: dict) -> None:
+    import hashlib
+
+    text = json.dumps(body)
+    (out / "bundle.json").write_text(text)
+    (out / "manifest.json").write_text(
+        json.dumps(
+            {"version": body["version"], "bundle_sha256": hashlib.sha256(text.encode()).hexdigest()}
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("fs", "ok"),
+    [
+        ({"t1": "fs3", "dti": "fs3"}, True),
+        ({"t1": "fs3", "dti": "fs2"}, False),
+        ({}, False),
+        ({"t1": "unknown (no manifest)"}, False),
+    ],
+)
+def test_run_feature_set_needs_one_known_set(fs: dict, ok: bool) -> None:
+    cv = {"run": "r", "settings": {"feature_sets": fs}}
+    if ok:
+        assert mb.run_feature_set(cv) == "fs3"
+    else:
+        with pytest.raises(mb.BundleError):
+            mb.run_feature_set(cv)
+
+
+def test_fs3_columns_include_the_nigra_and_fs1_do_not() -> None:
+    import t1_features
+
+    before = dict(t1_features.REGIONS)
+    fs1, fs3 = mb.expected_columns("fs1"), mb.expected_columns("fs3")
+    nigra = {c for c in fs3 if "_SNc_" in c}
+    assert nigra and not (nigra & fs1) and fs1 < fs3
+    assert before == t1_features.REGIONS  # the check does not change the live regions
+
+
+def test_model_using_a_column_its_feature_set_does_not_make_is_refused() -> None:
+    from types import SimpleNamespace
+
+    made = sorted(mb.expected_columns("fs1"))
+    good = SimpleNamespace(final=SimpleNamespace(columns=made[:3]))
+    bad = SimpleNamespace(final=SimpleNamespace(columns=[*made[:3], "dti_L_SNc_fa_wmean"]))
+    mb.check_columns({"t1": good}, "fs1")
+    with pytest.raises(mb.BundleError, match="does not make"):
+        mb.check_columns({"paired": bad}, "fs1")
+    mb.check_columns({"paired": bad}, "fs3")

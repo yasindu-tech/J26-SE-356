@@ -1,0 +1,14 @@
+# Python packages for running preprocess_dti.py on the cloud machine.
+# Pinned to the versions in the Mac's .venv (checked 21 Dec 2026), so the cloud
+# results are made the same way as the people already processed on the Mac.
+# If you upgrade a package on the Mac, change it here too.
+numpy==2.5.3
+pandas==3.0.6
+scipy==1.18.1
+nibabel==5.4.2
+dipy==1.12.1
+antspyx==0.6.3
+matplotlib==3.11.2
+# for convert_dicom.py on the cloud (same versions as the Mac)
+pydicom==3.0.2
+dcm2niix==1.0.20260724

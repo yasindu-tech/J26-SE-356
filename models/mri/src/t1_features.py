@@ -8,7 +8,8 @@ Input is what ``preprocess_t1.py`` leaves in ``data/processed/t1/<subject>/``:
     <subject>_n4_brain_mask.nii.gz   brain mask in the person's own (native) space
     transforms/<subject>_fwd_affine.mat
 
-Features, for each of 8 regions (caudate, putamen, pallidum, thalamus; left and right) from
+Features, for each region of the feature set (fs1: caudate, putamen, pallidum, thalamus, left
+and right; fs2 adds amygdala, hippocampus and accumbens; see FEATURE_SETS) from
 the Harvard-Oxford subcortical atlas that ships with FSL:
 
     tissue composition   mean CSF, grey and white share from the soft maps     (3)
@@ -62,7 +63,7 @@ DEFAULT_ATLAS = ATLAS_DIR / "HarvardOxford" / "HarvardOxford-sub-maxprob-thr50-1
 DEFAULT_ATLAS_XML = ATLAS_DIR / "HarvardOxford-Subcortical.xml"
 
 # Feature-table region name -> label name in the Harvard-Oxford XML.
-REGIONS: dict[str, str] = {
+_FS1: dict[str, str] = {
     "L_caudate": "Left Caudate",
     "L_putamen": "Left Putamen",
     "L_pallidum": "Left Pallidum",
@@ -72,6 +73,35 @@ REGIONS: dict[str, str] = {
     "R_pallidum": "Right Pallidum",
     "R_thalamus": "Right Thalamus",
 }
+# fs2 adds the regions the MRI component proposal names that fs1 left out (amygdala,
+# hippocampus, accumbens). The substantia nigra needs another atlas (planned as fs3).
+_FS2_EXTRA: dict[str, str] = {
+    "L_amygdala": "Left Amygdala",
+    "L_hippocampus": "Left Hippocampus",
+    "L_accumbens": "Left Accumbens",
+    "R_amygdala": "Right Amygdala",
+    "R_hippocampus": "Right Hippocampus",
+    "R_accumbens": "Right Accumbens",
+}
+# fs3 has the fs2 regions here; it adds the substantia nigra to the DTI features only
+# (dti_features.NIGRA_SETS), because the nigra has almost no contrast on a T1 scan.
+FEATURE_SETS: dict[str, dict[str, str]] = {
+    "fs1": _FS1,
+    "fs2": {**_FS1, **_FS2_EXTRA},
+    "fs3": {**_FS1, **_FS2_EXTRA},
+}
+DEFAULT_FEATURE_SET = "fs1"  # the set the shipped model was trained on; new runs name theirs
+# The regions in use. One shared dict (dti_features imports it), changed only through
+# use_feature_set, so the T1 and DTI tables of a run always use the same regions.
+REGIONS: dict[str, str] = dict(FEATURE_SETS[DEFAULT_FEATURE_SET])
+
+
+def use_feature_set(name: str) -> None:
+    """Switch every feature function to the regions of this feature set."""
+    if name not in FEATURE_SETS:
+        raise ValueError(f"unknown feature set {name!r}; use one of {sorted(FEATURE_SETS)}")
+    REGIONS.clear()
+    REGIONS.update(FEATURE_SETS[name])
 TISSUES = ("csf", "grey", "white")  # FAST pve_0, pve_1, pve_2 for a T1 image
 STATS = ("mean", "median", "std", "skewness", "kurtosis", "entropy")
 GLOBAL_FEATURES = ("brain_volume_ml", "affine_det")
@@ -374,7 +404,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=REPO / "data/processed/features/t1_features.csv")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--events-url", default=None, help="send progress to a remote dashboard")
+    ap.add_argument(
+        "--feature-set",
+        choices=sorted(FEATURE_SETS),
+        default=DEFAULT_FEATURE_SET,
+        help="which regions (fs1: the original 8; fs2: + amygdala, hippocampus, accumbens)",
+    )
     args = ap.parse_args(argv)
+    use_feature_set(args.feature_set)
 
     try:
         atlas = load_atlas(args.atlas, args.atlas_xml)
@@ -400,6 +437,28 @@ def main(argv: list[str] | None = None) -> int:
     failed = [r for r in results if r.status != "ok"]
     report = args.out.with_name(args.out.stem + "_failures.csv")
     pd.DataFrame([vars(r) | {"features": ""} for r in failed]).to_csv(report, index=False)
+    from versioning import manifest, write_manifest
+
+    write_manifest(
+        args.out,
+        manifest(
+            "t1_features",
+            args.feature_set,
+            inputs={
+                "t1_table": args.table,
+                "atlas": args.atlas,
+                "atlas_xml": args.atlas_xml,
+                "conversion_tables": list(args.conversion),
+            },
+            settings={
+                "feature_set": args.feature_set,
+                "regions": dict(REGIONS),
+                "t1_dir": str(args.t1_dir),
+                "entropy_bin_width": ENTROPY_BIN_WIDTH,
+            },
+            counts={"people": len(table), "features": len(feature_names()), "failed": len(failed)},
+        ),
+    )
     print(f"{len(table)} people x {len(feature_names())} features -> {args.out}")
     print(f"{len(failed)} failed -> {report}")
     return 0 if not failed else 1

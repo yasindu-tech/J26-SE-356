@@ -67,9 +67,19 @@ class RunRecorder:
         self.pipeline = pipeline
         self.clock = clock
         self.events_url = events_url
-        self.run_id = f"{pipeline}_{time.strftime('%Y%m%d_%H%M%S', time.localtime(clock()))}"
+        base = f"{pipeline}_{time.strftime('%Y%m%d_%H%M%S', time.localtime(clock()))}"
         runs_dir.mkdir(parents=True, exist_ok=True)
-        self.path = runs_dir / f"{self.run_id}.jsonl"
+        # Several runs can start in the same second (e.g. 4 T1 work lists at once): claim the
+        # file exclusively, and add _2, _3 ... instead of writing into another run's file.
+        n = 1
+        while True:
+            self.run_id = base if n == 1 else f"{base}_{n}"
+            self.path = runs_dir / f"{self.run_id}.jsonl"
+            try:
+                self.path.open("x").close()
+                break
+            except FileExistsError:
+                n += 1
         self._lock = threading.Lock()  # several people may be processed at once (--jobs)
         self._last_note: dict[tuple[str, str], float] = {}
         self._emit(
@@ -256,17 +266,29 @@ def fold_events(events: list[dict], now: float, expected: dict[str, float] | Non
         "subjects": {},
         "order": [],
     }
+    # Runs that started in the same second used to share one file: then it holds several
+    # run_start events. Each is one more process working at once, and the file is finished
+    # only when every one of them has ended.
+    starts = ends = 0
     for e in events:
         kind = e.get("type")
         if kind == "run_start":
-            state.update(
-                run=e["run"],
-                pipeline=e["pipeline"],
-                started=e["t"],
-                steps=e["steps"],
-                jobs=max(1, int(e.get("jobs", 1))),
-            )
+            starts += 1
+            jobs = max(1, int(e.get("jobs", 1)))
+            if starts == 1:
+                state.update(
+                    run=e["run"],
+                    pipeline=e["pipeline"],
+                    started=e["t"],
+                    steps=e["steps"],
+                    jobs=jobs,
+                )
+            else:
+                state["jobs"] += jobs
+                state["steps"] += [st for st in e["steps"] if st not in state["steps"]]
             for s in e["subjects"]:
+                if s in state["subjects"]:
+                    continue
                 state["subjects"][s] = {
                     "id": s,
                     "state": "waiting",
@@ -285,7 +307,9 @@ def fold_events(events: list[dict], now: float, expected: dict[str, float] | Non
             continue
         sub = state["subjects"].get(e.get("subject", ""))
         if kind == "run_end":
-            state["finished"] = e["t"]
+            ends += 1
+            if ends >= starts:
+                state["finished"] = e["t"]
         elif sub is None:
             continue
         elif kind == "subject_start":
@@ -404,6 +428,15 @@ def fold_events(events: list[dict], now: float, expected: dict[str, float] | Non
 # ---------------------------------------------------------------- all runs together
 
 STOPPED_REASON = "run stopped before this item finished"
+# A run without a run_end that wrote an event this recently is still working: several runs can
+# go side by side (for example 4 T1 work lists at once). Older silent runs count as stopped.
+LIVE_IDLE_S = 3600.0
+
+
+def _is_live(events: list[dict], now: float) -> bool:
+    return bool(events) and not any(e["type"] == "run_end" for e in events) and (
+        now - events[-1]["t"] < LIVE_IDLE_S
+    )
 
 
 def _run_start(events: list[dict]) -> dict | None:
@@ -424,12 +457,21 @@ def combine_runs(
     the step times of the earlier run that really did the work, marked ``reused``.
 
     Live parts (status, elapsed time, time left, who is running now) come from the newest
-    run. Step averages use every run.
+    run, or, when several runs are still working side by side (``_is_live``), from all of
+    them together: none of their people is marked stopped, and the time left counts them as
+    running at once. Step averages use every run.
     """
     runs = sorted((r for r in runs if _run_start(r)), key=lambda r: _run_start(r)["t"])
     if not runs:
         return fold_events([], now, expected) | {"runs_combined": 0, "latest_run": None}
     latest = fold_events(runs[-1], now, expected)
+    last = len(runs) - 1
+    newest_open = not any(e["type"] == "run_end" for e in runs[last])
+    # the newest run is live until it ends (as before); an older one only if it wrote recently
+    live_running = [
+        i for i in range(len(runs)) if _is_live(runs[i], now) or (i == last and newest_open)
+    ]
+    live = sorted(set(live_running) | {last})
 
     order: list[str] = []
     steps: list[str] = []
@@ -447,7 +489,7 @@ def combine_runs(
             for e in evs:
                 if e["type"] == "step_end" and e.get("ok") and e["seconds"] >= CACHED_BELOW_S:
                     real_steps.setdefault(item, {})[e["step"]] = e["seconds"]
-            if i < len(runs) - 1 and not any(e["type"] == "subject_end" for e in evs):
+            if i not in live and not any(e["type"] == "subject_end" for e in evs):
                 evs = [
                     *evs,
                     {
@@ -469,11 +511,13 @@ def combine_runs(
             "type": "run_start",
             "subjects": order,
             "steps": steps,
-            "jobs": latest.get("jobs", 1),
+            # people processed at once: every run still working counts, each with its own jobs
+            "jobs": sum(fold_events(runs[i], now, expected).get("jobs", 1) for i in live_running)
+            or latest.get("jobs", 1),
         }
     ]
     merged += sorted((e for _, evs in chosen.values() for e in evs), key=lambda e: e["t"])
-    if latest["status"] == "finished":
+    if not live_running:
         merged.append({"t": max(e["t"] for e in runs[-1]), "type": "run_end"})
     state = fold_events(merged, now, expected)
     for sub in state["subjects"]:
@@ -483,15 +527,24 @@ def combine_runs(
         if sub["state"] == "done" and quick and real:
             sub["durations"] = {k: real.get(k, v) for k, v in sub["durations"].items()}
             sub["reused"] = True
-    state.update(
-        run="all",
-        status=latest["status"],
-        started=latest["started"],
-        elapsed_seconds=latest["elapsed_seconds"],
-        eta_seconds=latest["eta_seconds"],
-        runs_combined=len(runs),
-        latest_run=latest["run"],
-    )
+    if len(live_running) > 1:
+        # several runs working side by side: one live picture over all of them
+        started = min(_run_start(runs[i])["t"] for i in live_running)
+        state.update(
+            status="running",
+            started=started,
+            elapsed_seconds=round(now - started, 1),
+            runs_live=len(live_running),
+        )
+    else:
+        state.update(
+            status=latest["status"],
+            started=latest["started"],
+            elapsed_seconds=latest["elapsed_seconds"],
+            eta_seconds=latest["eta_seconds"],
+            runs_live=len(live_running),
+        )
+    state.update(run="all", runs_combined=len(runs), latest_run=latest["run"])
     return state
 
 

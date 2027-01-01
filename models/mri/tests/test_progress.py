@@ -266,6 +266,37 @@ def test_combined_view_latest_result_wins_and_earlier_people_stay(tmp_path: Path
     assert state["steps"][0]["avg_seconds"] == 600.0
 
 
+def test_runs_side_by_side_are_all_live(tmp_path: Path) -> None:
+    # 4 T1 work lists run at once: none of the older ones may show its people as stopped,
+    # and the time left must count them as running together
+    a, ca = _run(tmp_path, 1000.0, ["1", "2", "3"])
+    b, cb = _run(tmp_path, 1001.0, ["4", "5", "6"])
+    _finish(a, ca, "1")
+    _finish(b, cb, "4")
+    a.subject_start("2")
+    b.subject_start("5")
+    now = 1700.0
+    state = combine_runs([read_events(a.path), read_events(b.path)], now)
+    by_id = {s["id"]: s for s in state["subjects"]}
+    assert by_id[pseudonym("2")]["state"] == "running"  # not "stopped"
+    assert (state["total"], state["done"], state["running"], state["waiting"]) == (6, 2, 2, 2)
+    assert (state["status"], state["runs_live"], state["jobs"]) == ("running", 2, 2)
+    # 600 s per person, 4 still to do (2 running + 2 waiting), 2 at once -> 1200 s
+    assert state["eta_seconds"] == 1200
+    assert state["elapsed_seconds"] == now - 1000.0
+
+
+def test_a_silent_old_run_still_counts_as_stopped(tmp_path: Path) -> None:
+    a, ca = _run(tmp_path, 1000.0, ["1"])
+    a.subject_start("1")  # never finished, nothing written for hours
+    b, cb = _run(tmp_path, 9000.0, ["2"])
+    b.subject_start("2")
+    state = combine_runs([read_events(a.path), read_events(b.path)], 9100.0)
+    by_id = {s["id"]: s for s in state["subjects"]}
+    assert by_id[pseudonym("1")]["reason"] == STOPPED_REASON
+    assert state["runs_live"] == 1
+
+
 def test_queued_in_newest_run_keeps_earlier_result(tmp_path: Path) -> None:
     a, ca = _run(tmp_path, 1000.0, ["1"])
     _finish(a, ca, "1")
@@ -309,3 +340,35 @@ def test_reused_rerun_keeps_the_real_step_times(tmp_path: Path) -> None:
     sub = combine_runs([read_events(a.path), read_events(b.path)], 9999.0)["subjects"][0]
     assert (sub["state"], sub["from_run"], sub["reused"]) == ("done", b.run_id, True)
     assert sub["durations"] == {"eddy": 600}
+
+
+def test_runs_started_in_the_same_second_get_their_own_files(tmp_path: Path) -> None:
+    a, _ = _run(tmp_path, 1000.0, ["1"])
+    b, _ = _run(tmp_path, 1000.0, ["2"])
+    assert a.path != b.path and a.path.exists() and b.path.exists()
+    assert b.run_id == a.run_id + "_2"
+
+
+def test_one_file_shared_by_lists_counts_them_as_parallel(tmp_path: Path) -> None:
+    # what 4 T1 lists started in one second wrote before the fix: one file, 2 run_starts here
+    clock = Clock()
+    path = tmp_path / "t1_shared.jsonl"
+    lines = [
+        {"t": 1000.0, "run": "t1_shared", "pipeline": "t1", "type": "run_start",
+         "subjects": ["a", "b"], "steps": ["n4"], "jobs": 1},
+        {"t": 1000.0, "run": "t1_shared", "pipeline": "t1", "type": "run_start",
+         "subjects": ["c", "d"], "steps": ["n4"], "jobs": 1},
+        {"t": 1001.0, "type": "subject_start", "subject": "a"},
+        {"t": 1001.0, "type": "subject_start", "subject": "c"},
+        {"t": 1301.0, "type": "subject_end", "subject": "a", "status": "ok"},
+        {"t": 1301.0, "type": "subject_end", "subject": "c", "status": "ok"},
+        {"t": 1302.0, "type": "subject_start", "subject": "b"},
+        {"t": 1302.0, "type": "subject_start", "subject": "d"},
+        {"t": 1310.0, "type": "run_end"},  # only one of the two lists ended
+    ]
+    path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    clock.now = 1400.0
+    state = fold_events(read_events(path), clock.now)
+    assert (state["total"], state["done"], state["running"], state["jobs"]) == (4, 2, 2, 2)
+    assert state["status"] == "running"  # the other list is still working
+    assert state["eta_seconds"] == 300  # 300 s each, 2 left, 2 at once
