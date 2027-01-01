@@ -208,3 +208,43 @@ def test_scanner_model_read_from_either_sidecar_spelling(tmp_path: Path) -> None
     meta["ManufacturerModelName"] = meta.pop("ManufacturersModelName").replace("x", "Prisma")
     meta_path.write_text(json.dumps(meta))
     assert ps.classify(old).model == "Prisma"
+
+
+# ------------------------------------------------------------------ feature set
+
+
+def test_missing_model_feature_abstains_instead_of_crashing(trained) -> None:
+    d, b = trained
+    p = prepared_from(d, 0)
+    p.features.pop(T1_COLS[0])
+    chosen, reason = ps.score_person(b, p, float(d.age[0]), float(d.sex[0]))
+    assert chosen is None and "do not match" in reason
+
+
+def test_feature_code_follows_the_bundle() -> None:
+    import dti_features
+    import t1_features
+
+    before_regions, before_nigra = dict(t1_features.REGIONS), dti_features._NIGRA["on"]
+    try:
+        ps.use_bundle_features(mb.Bundle("x", {}, feature_set="fs3"))
+        assert dti_features._NIGRA["on"] and "L_amygdala" in t1_features.REGIONS
+        ps.use_bundle_features(mb.Bundle("x", {}, feature_set="fs1"))
+        assert not dti_features._NIGRA["on"] and "L_amygdala" not in t1_features.REGIONS
+    finally:
+        t1_features.REGIONS.clear()
+        t1_features.REGIONS.update(before_regions)
+        dti_features.use_nigra(before_nigra)
+
+
+def test_full_run_reports_feature_set_and_strength_table_key(
+    monkeypatch, tmp_path, trained
+) -> None:
+    d, b = trained
+    b2 = mb.Bundle("v-test", b.sets, feature_set="fs1", runs={"t1": "r1"})
+    fake_tools(monkeypatch, d)
+    upload = tmp_path / "dicom"
+    upload.mkdir()
+    r = ps.predict_scan(upload, float(d.age[0]), "M" if d.sex[0] else "F", tmp_path / "w", b2)
+    assert r["status"] == "scored"
+    assert r["feature_set"] == "fs1" and r["fusion_model_version"] == "mri-fs1-t1-r1"

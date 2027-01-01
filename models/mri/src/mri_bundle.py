@@ -12,6 +12,9 @@ This file builds what is deployed, for each training set ("paired", "t1", "dti")
   a scanner model that is not in the map cannot be harmonised, and is not scored;
 * the range of each harmonised feature in the training people, to flag a scan that falls
   outside what the model has seen;
+* the feature set (fs1, fs2, fs3) the training run measured, so predict_scan.py measures a new
+  scan the same way and refuses a mismatch, and the training run, so the app's score can be
+  matched to the strength table built from that run (docs/fusion/score-and-strength-table-contract.md);
 * a model card: the people it was trained on, and the cross-validated performance with 95%
   CIs, copied from the newest VALID train_mri.py result. A set without a valid result is
   not bundled: a model is never deployed without an honest measurement of it.
@@ -56,7 +59,9 @@ from training_data import (
 
 REPO = Path(__file__).resolve().parents[3]
 BUNDLES = REPO / "data" / "models" / "mri"
-SCHEMA_VERSION = "mri-bundle/1"
+SCHEMA_VERSION = "mri-bundle/2"
+READABLE_SCHEMAS = ("mri-bundle/1", "mri-bundle/2")  # /1 bundles were all feature set fs1
+OLD_BUNDLE_FEATURE_SET = "fs1"
 PREFERENCE = ("paired", "t1", "dti")  # which set scores a new person, by what was uploaded
 MODALITIES = {"paired": ("t1", "dti"), "t1": ("t1",), "dti": ("dti",)}
 
@@ -212,6 +217,56 @@ def cv_result(set_name: str, results_dir: Path = RESULTS) -> dict:
     )
 
 
+def run_feature_set(cv: dict) -> str:
+    """The one feature set a training run used for every modality, or BundleError.
+
+    train_mri.py records it per modality in settings["feature_sets"] from the feature tables'
+    manifests. A run without that record, or with different sets for T1 and DTI, is not bundled:
+    the app could not know how to measure a new scan the same way.
+    """
+    from t1_features import FEATURE_SETS
+
+    fs = (cv.get("settings") or {}).get("feature_sets") or {}
+    values = set(fs.values())
+    if len(values) != 1:
+        raise BundleError(
+            f"run {cv.get('run')!r} records feature sets {fs or 'none'}; "
+            "a bundle needs one known feature set for every modality"
+        )
+    (name,) = values
+    if name not in FEATURE_SETS:
+        raise BundleError(f"run {cv.get('run')!r} used unknown feature set {name!r}")
+    return name
+
+
+def expected_columns(feature_set: str) -> set[str]:
+    """Every feature column the feature code makes for this set (T1 and DTI together)."""
+    import dti_features as dti
+    import t1_features as t1
+
+    before_regions, before_nigra = dict(t1.REGIONS), dti._NIGRA["on"]
+    try:
+        t1.use_feature_set(feature_set)
+        dti.use_nigra(feature_set in dti.NIGRA_SETS)
+        return set(t1.feature_names()) | set(dti.feature_names())
+    finally:
+        t1.REGIONS.clear()
+        t1.REGIONS.update(before_regions)
+        dti.use_nigra(before_nigra)
+
+
+def check_columns(sets: dict[str, SetBundle], feature_set: str) -> None:
+    """Refuse a bundle whose models use a column the feature set's code does not make."""
+    made = expected_columns(feature_set)
+    for name, sb in sets.items():
+        stray = sorted(set(sb.final.columns) - made)
+        if stray:
+            raise BundleError(
+                f"set {name!r} uses {len(stray)} column(s) that feature set {feature_set} does "
+                f"not make (first: {stray[0]}); the features and the run do not match"
+            )
+
+
 def track_record(set_name: str, run: str, results_dir: Path = RESULTS) -> dict | None:
     """How often the main model's lean was right in cross-validation, per direction.
 
@@ -346,6 +401,17 @@ class Bundle:
     sets: dict[str, SetBundle]
     created: str = ""
     commit: str = ""
+    feature_set: str = OLD_BUNDLE_FEATURE_SET
+    runs: dict[str, str] = field(default_factory=dict)  # set name -> training run
+
+    def fusion_model_version(self, set_name: str) -> str | None:
+        """The model_version the set's strength table carries (build_mri_strength_tables.py).
+
+        The combining rule refuses a score whose model_version differs from its table's, so a
+        score is never read through a table built for another model.
+        """
+        run = self.runs.get(set_name)
+        return f"mri-{self.feature_set}-{set_name}-{run}" if run else None
 
     def choose(self, available: set[str]) -> SetBundle | None:
         """The first set in PREFERENCE whose inputs were all uploaded and usable.
@@ -369,6 +435,8 @@ def save_bundle(bundle: Bundle, root: Path = BUNDLES) -> Path:
             "created": bundle.created,
             "commit": bundle.commit,
             "lightgbm": LGBM_PARAMS,
+            "feature_set": bundle.feature_set,
+            "runs": bundle.runs,
             "sets": {k: v.to_dict() for k, v in bundle.sets.items()},
         }
     )
@@ -402,13 +470,19 @@ def load_bundle(path: Path | None = None, root: Path = BUNDLES) -> Bundle:
     if hashlib.sha256(body.encode()).hexdigest() != expected:
         raise BundleError(f"bundle {path.name} does not match its manifest hash")
     d = json.loads(body)
-    if d.get("schema_version") != SCHEMA_VERSION:
-        raise BundleError(f"bundle schema {d.get('schema_version')!r} is not {SCHEMA_VERSION}")
+    if d.get("schema_version") not in READABLE_SCHEMAS:
+        raise BundleError(
+            f"bundle schema {d.get('schema_version')!r} is not one of {READABLE_SCHEMAS}"
+        )
+    if d["schema_version"] != "mri-bundle/1" and "feature_set" not in d:
+        raise BundleError(f"bundle {path.name} does not say which feature set it was trained on")
     return Bundle(
         version=d["version"],
         sets={k: SetBundle.from_dict(v) for k, v in d["sets"].items()},
         created=d.get("created", ""),
         commit=d.get("commit", ""),
+        feature_set=d.get("feature_set", OLD_BUNDLE_FEATURE_SET),
+        runs=d.get("runs", {}),
     )
 
 
@@ -436,20 +510,36 @@ def main(argv: list[str] | None = None) -> int:
     }
     commit = _commit()
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    sets = {}
+    sets, runs, feature_sets = {}, {}, {}
     for name in chosen:
         try:
             cv = cv_result(name, args.results)
+            feature_sets[name] = run_feature_set(cv)
         except BundleError as e:
             print(f"[{name}] skipped: {e}", file=sys.stderr)
             continue
         print(f"[{name}] fitting the final model and {args.folds * args.repeats} fold copies ...")
         sets[name] = build_set(data[name], tables, cv, args.folds, args.repeats, args.seed)
+        runs[name] = cv["run"]
     if not sets:
         print("error: nothing to bundle", file=sys.stderr)
         return 2
-    out = save_bundle(Bundle(f"{stamp}_{commit}", sets, stamp, commit), args.out)
-    print(f"bundle: {out} (sets: {', '.join(sets)})")
+    if len(set(feature_sets.values())) != 1:
+        print(
+            f"error: the sets come from runs with different feature sets {feature_sets}; "
+            "bundle them separately or retrain",
+            file=sys.stderr,
+        )
+        return 2
+    (feature_set,) = set(feature_sets.values())
+    check_columns(sets, feature_set)
+    bundle = Bundle(f"{stamp}_{commit}", sets, stamp, commit, feature_set, runs)
+    out = save_bundle(bundle, args.out)
+    print(f"bundle: {out} (sets: {', '.join(sets)}; feature set {feature_set})")
+    for name in sets:
+        print(
+            f"  {name}: strength table must carry model_version {bundle.fusion_model_version(name)}"
+        )
     return 0
 
 

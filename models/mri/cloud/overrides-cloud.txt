@@ -1,0 +1,12 @@
+# Forced versions for the cloud install (uv pip install --override).
+# antspyx 0.6.3 declares upper limits (e.g. scipy<1.16, numpy<2.4) that the Mac's .venv
+# does not follow: the Mac runs antspyx 0.6.3 with the versions below, and every existing
+# result was made with them. Overriding every pinned package keeps the cloud identical to
+# the Mac, whichever other limits antspyx or dipy declare. The setup's import check
+# (step 4/4) confirms the combination actually loads.
+numpy==2.5.3
+pandas==3.0.6
+scipy==1.18.1
+nibabel==5.4.2
+dipy==1.12.1
+matplotlib==3.11.2

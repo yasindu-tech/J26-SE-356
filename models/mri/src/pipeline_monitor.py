@@ -275,11 +275,18 @@ function card(p, s){
 }
 function render(){ document.getElementById('cards').innerHTML =
   Object.keys(NAMES).map(p=> S[p] ? card(p,S[p]) : '').join(''); }
-Object.keys(NAMES).forEach(p=>{
+// One live stream per pipeline. Browsers allow only ~6 open connections per site, so
+// close them all the moment a link is followed; otherwise the next page cannot load.
+const STREAMS = Object.keys(NAMES).map(p=>{
   const es = new EventSource('/api/stream?pipeline='+p);
   es.onmessage = e => { S[p] = JSON.parse(e.data); render(); live(true); };
   es.onerror = () => live(false);
+  return es;
 });
+function closeStreams(){ STREAMS.forEach(es=>es.close()); }
+document.addEventListener('click', e=>{ if(e.target.closest('a')) closeStreams(); }, true);
+window.addEventListener('pagehide', closeStreams);
+window.addEventListener('beforeunload', closeStreams);
 """
 
 DETAIL_BODY = """<div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap">
@@ -445,6 +452,7 @@ function renderExtra(s){
 def make_handler(
     runs_dir: Path, token: str | None, interval: float
 ) -> type[BaseHTTPRequestHandler]:
+
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code: int, body: bytes, ctype: str) -> None:
             self.send_response(code)

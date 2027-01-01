@@ -344,6 +344,15 @@ class Prepared:
     available: set[str] = field(default_factory=set)
 
 
+def use_bundle_features(bundle: Bundle) -> None:
+    """Make the feature code measure the regions the bundle's models were trained on."""
+    import dti_features
+    import t1_features
+
+    t1_features.use_feature_set(bundle.feature_set)
+    dti_features.use_nigra(bundle.feature_set in dti_features.NIGRA_SETS)
+
+
 def score_person(
     bundle: Bundle, prepared: Prepared, age: float, sex: float
 ) -> tuple[SetBundle, dict] | tuple[None, str]:
@@ -351,6 +360,13 @@ def score_person(
     chosen = bundle.choose(prepared.available)
     if chosen is None:
         return None, "no usable T1 or DTI series, so there is nothing to score"
+    missing = [c for c in chosen.final.columns if c not in prepared.features]
+    if missing:
+        return None, (
+            f"the scan was measured without {len(missing)} feature(s) the model needs "
+            f"(first: {missing[0]}); the feature code and the model's feature set "
+            f"({bundle.feature_set}) do not match, so no score is given"
+        )
     batch = {}
     for g in chosen.modalities:
         model = normalise_model(prepared.scanner.get(g, ""))
@@ -452,6 +468,9 @@ def predict_scan(
         "error": None,
         "model_version": None,
         "model_set": None,
+        # feature set the model was trained on, and the key of its strength table
+        "feature_set": None,
+        "fusion_model_version": None,
         "inputs": {"t1": {"found": False}, "dti": {"found": False}},
         # which MRI parts produced the score (the availability mask fusion needs)
         "availability": {"t1": False, "dti": False},
@@ -471,6 +490,8 @@ def predict_scan(
     try:
         bundle = bundle or load_bundle()
         result["model_version"] = bundle.version
+        result["feature_set"] = bundle.feature_set
+        use_bundle_features(bundle)
         sex_code = {"M": 1.0, "F": 0.0}.get(str(sex or "").strip().upper()[:1])
         if age is None or not np.isfinite(age) or sex_code is None:
             return abstain("age and sex are needed: the scanner adjustment was fitted with them")
@@ -579,6 +600,7 @@ def predict_scan(
         assert isinstance(parts, dict)
         result["validation"]["usable"] = True
         result["model_set"] = chosen.name
+        result["fusion_model_version"] = bundle.fusion_model_version(chosen.name)
         result["availability"] = {g: g in chosen.modalities for g in ("t1", "dti")}
         result["model_card"] = chosen.card
         cols = chosen.final.columns
