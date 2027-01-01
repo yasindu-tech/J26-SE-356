@@ -103,6 +103,10 @@ class MriResult(BaseModel):
     error: str | None = None
     model_version: str | None = None
     model_set: str | None = None
+    # The feature set the model was trained on, and the key of its strength table (the
+    # combining rule refuses a score whose key differs from its table's). None for older results.
+    feature_set: str | None = None
+    fusion_model_version: str | None = None
     availability: dict[str, bool] = {}
     inputs: dict[str, MriSeriesInput] = {}
     validation: MriValidation | None = None

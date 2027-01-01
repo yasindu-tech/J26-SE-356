@@ -204,6 +204,31 @@ the reasons. It runs `models/voice/src/analyze_audio.py` in a separate process
 - **Settings:** `VOICE_WORK_DIR`, `VOICE_PYTHON`, `VOICE_SCRIPT`, `VOICE_MODEL` (`audio` or
   `uci`), `VOICE_MAX_UPLOAD_MB` (50), `VOICE_TIMEOUT_SECONDS` (120).
 
+## Combined screening result
+
+`POST /api/v1/screening/combine` takes one patient's module scores (JSON: `tests`, each with
+`module`, `usable`, `score` 0-1, `reason`, `model_version`, `sub_model`, and `starting_chance`,
+the clinic's rate) and answers `200` with the combined result of the combining rule
+(`models/fusion/src/evidence_rule.py`): the chance with its 95% range, where it could land if the
+missing tests were done, each test's strength, what was not counted, and the same result at 1, 2
+and 5 in 100. It runs `models/fusion/src/combine_cli.py` in a separate process
+(`app/workers/screening_runner.py`) so the backend itself needs no numpy; it takes well under a
+second.
+
+- Strength tables are read from `models/*/artifacts/**/strength_table*.json` (git-ignored; each
+  module shares its table with the model it belongs to). A module without a table is listed as
+  not counted; it is never counted as normal.
+- No decision is given until both referral lines are set (`REFERRAL_LINE_LOW`,
+  `REFERRAL_LINE_HIGH`, final chances with 0 < low < high < 1). They are agreed with the
+  supervisors and a neurologist; until then the result says the lines are not set.
+- Nothing is stored; an audit entry (`screening_combine`) records which modules counted (no
+  scores, no names).
+- `422 SCREENING_REFUSED`: the rule refused the inputs (for example a score from a model its table
+  was not built for: rebuild the table). `503 SCREENING_UNAVAILABLE`: the combining step could not
+  run (models/fusion or numpy missing, timeout).
+- **Settings:** `FUSION_PYTHON`, `FUSION_SCRIPT`, `FUSION_TABLES_ROOT`, `FUSION_TABLE_PATTERN`,
+  `REFERRAL_LINE_LOW`, `REFERRAL_LINE_HIGH`, `FUSION_TIMEOUT_SECONDS` (30).
+
 ## Database migrations
 
 Schema changes go through Alembic, never `Base.metadata.create_all()` outside
