@@ -1,4 +1,9 @@
-"""Make the work lists for T1 preprocessing: one T1 per person, split into N parts.
+"""Pick each person's T1 series (same day as their DTI) and write the T1 work lists.
+
+This is part of the cohort definition, not just a to-do list: it decides WHICH T1 each
+person's features come from (scripts/make_mri_labels.py relies on it). The lists it writes
+keep their original names (data/interim/t1_todo_part<N>.csv), which run_t1.sh, sync.sh and
+merge_t1_results.py read.
 
 Who: every person with a finished DTI v2 result (data/processed/dti_v2/<s>/<s>_FA_mni.nii.gz)
 whose T1 is not finished yet (data/processed/t1/<s>/ lacks preprocess_t1's final files).
@@ -11,7 +16,7 @@ show the brain at the same time. Only T1 files that are on this Mac are used.
 The parts never share a person, so N copies of preprocess_t1.py can run side by side, each
 with its own --results file:
 
-    python scripts/make_t1_todo.py --parts 3
+    python scripts/select_t1_series.py --parts 3
     python models/mri/src/preprocess_t1.py --table data/interim/t1_todo_part1.csv \\
         --results data/interim/t1_todo_part1_results.csv
 

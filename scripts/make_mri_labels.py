@@ -4,7 +4,7 @@ Who: everyone with an "ok" DTI v2 result (data/interim/dti_v2/dti_preprocess_tab
 What: Research Group, Sex and Age come from the IDA search export
 (data/raw/ida/idaSearch_*.csv), taken from the row of the DTI series that was actually used
 (its Image ID), so the age is the age at that scan's visit. The T1 of that person is from
-the same day (scripts/make_t1_todo.py).
+the same day (scripts/select_t1_series.py).
 
 The columns match what models/mri/src/training_data.py reads ("Subject ID", "Research
 Group", "Sex", "Age", plus "Visit" and "Study Date"). Only PD and Control are written;

@@ -9,8 +9,7 @@
 #     bash models/mri/cloud/sync.sh code             # pipeline code -> cloud
 #     bash models/mri/cloud/sync.sh push batch01     # that batch's NIfTI files -> cloud
 #     bash models/mri/cloud/sync.sh pull             # finished results -> Mac
-#     bash models/mri/cloud/sync.sh pullcheck        # recheck results -> Mac (separate folder)
-#     bash models/mri/cloud/sync.sh t1push           # T1 work lists (make_t1_todo.py) -> cloud
+#     bash models/mri/cloud/sync.sh t1push           # T1 work lists (select_t1_series.py) -> cloud
 #     bash models/mri/cloud/sync.sh t1pull           # finished T1 results -> Mac
 #
 # Everything travels over SSH (encrypted). Nothing is uploaded except the code and
@@ -51,8 +50,8 @@ case "$cmd" in
     rsync "${OPTS[@]}" -e "$SSH" "$AWS_HOST:$REMOTE/data/processed/dti_v2/" data/processed/dti_v2/
     rsync "${OPTS[@]}" -e "$SSH" "$AWS_HOST:$REMOTE/data/interim/cloud/" data/interim/cloud/
     rsync "${OPTS[@]}" -e "$SSH" "$AWS_HOST:$REMOTE/data/interim/runs/" data/interim/runs/
-    # downloads made on the cloud (cloud_ingest.sh): their conversion tables and T1 files,
-    # so the T1 pipeline, labels and the next download list on the Mac know about them
+    # conversion tables and T1 files of scans converted on the cloud, so the T1 pipeline,
+    # labels and the cohort selection on the Mac know about them
     rsync "${OPTS[@]}" -e "$SSH" --include='dti_*_conversion.csv' --exclude='*' \
       "$AWS_HOST:$REMOTE/data/interim/" data/interim/
     for list in data/interim/cloud/*_t1_files.txt; do
@@ -63,7 +62,7 @@ case "$cmd" in
     ;;
   t1push)
     # Only the small work lists; the T1 scans themselves are already on the cloud.
-    ls data/interim/t1_todo_part*.csv >/dev/null 2>&1 || { echo "no work lists - run scripts/make_t1_todo.py first"; exit 1; }
+    ls data/interim/t1_todo_part*.csv >/dev/null 2>&1 || { echo "no work lists - run scripts/select_t1_series.py first"; exit 1; }
     rsync "${OPTS[@]}" -e "$SSH" data/interim/t1_todo_part*.csv "$AWS_HOST:$REMOTE/data/interim/"
     echo "sent $(ls data/interim/t1_todo_part*.csv | grep -vc _results) work lists"
     ;;
@@ -74,14 +73,8 @@ case "$cmd" in
       "$AWS_HOST:$REMOTE/data/interim/" data/interim/
     rsync "${OPTS[@]}" -e "$SSH" "$AWS_HOST:$REMOTE/data/interim/cloud/" data/interim/cloud/
     ;;
-  pullcheck)
-    # Results of a --recheck batch, kept apart from the Mac's own results.
-    rsync "${OPTS[@]}" -e "$SSH" "$AWS_HOST:$REMOTE/data/processed/dti_cloudcheck/" \
-      data/processed/dti_cloudcheck/
-    rsync "${OPTS[@]}" -e "$SSH" "$AWS_HOST:$REMOTE/data/interim/cloud/" data/interim/cloud/
-    ;;
   *)
-    echo "usage: sync.sh code | push <batch> | pull | pullcheck | t1push | t1pull"
+    echo "usage: sync.sh code | push <batch> | pull | t1push | t1pull"
     exit 2
     ;;
 esac

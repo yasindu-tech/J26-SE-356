@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run T1 preprocessing on the cloud: N work lists side by side, then (optionally) stop the
-# machine. The lists come from the Mac (scripts/make_t1_todo.py --parts N), sent with sync.sh.
+# machine. The lists come from the Mac (scripts/select_t1_series.py --parts N), sent with sync.sh.
 #
 #   bash models/mri/cloud/run_t1.sh 4                  # 4 lists at once, machine stays on
 #   bash models/mri/cloud/run_t1.sh 4 --stop           # ... and stop the machine 10 min after

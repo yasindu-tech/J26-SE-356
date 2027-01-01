@@ -89,12 +89,6 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="also pick people already listed in an earlier batch (e.g. to retry a lost batch)",
     )
-    ap.add_argument(
-        "--recheck",
-        action="store_true",
-        help="instead pick people ALREADY finished on the Mac whose inputs still exist, to "
-        "check the cloud gives the same results (run them into a separate folder)",
-    )
     args = ap.parse_args(argv)
 
     tables = args.table or default_tables()
@@ -108,11 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     done = {s for s in people if final_outputs_exist(args.done_dir / s, s)}
     earlier = set() if args.allow_overlap else already_in_batches(OUT_DIR, args.name)
     complete = {s for s, rows in dti.groupby("subject_id") if has_all_inputs(rows)}
-    if args.recheck:
-        todo = [s for s in people if s in done and s in complete]
-        earlier = set()
-    else:
-        todo = [s for s in people if s not in done and s not in earlier and s in complete]
+    todo = [s for s in people if s not in done and s not in earlier and s in complete]
     need_download = [s for s in people if s not in done and s not in complete]
     batch = todo[: args.size]
 

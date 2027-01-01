@@ -5,7 +5,6 @@
 #     tmux new -s dti
 #     bash ~/J26-SE-356/models/mri/cloud/run_batch.sh batch01          # 4 people x 2 threads
 #     bash ~/J26-SE-356/models/mri/cloud/run_batch.sh batch01 8 1      # 8 people x 1 thread
-#     bash ~/J26-SE-356/models/mri/cloud/run_batch.sh check01 4 2 data/processed/dti_cloudcheck
 #     (detach: Ctrl-b then d    reattach later: tmux attach -t dti)
 #
 # Recipe v2 (denoising + Gibbs removal + eddy_quad QC), full eddy profile, outlier
@@ -24,7 +23,7 @@ else
 fi
 jobs="${2:-4}"      # people at the same time
 threads="${3:-$default_threads}"   # eddy CPU threads per person (CPU machines only)
-out="${4:-data/processed/dti_v2}"  # recheck batches: data/processed/dti_cloudcheck
+out="${4:-data/processed/dti_v2}"  # output folder
 REPO="$HOME/J26-SE-356"
 table="data/interim/cloud/${name}_table.csv"
 results="data/interim/cloud/${name}_results.csv"

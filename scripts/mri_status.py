@@ -1,5 +1,9 @@
 """Where the PPMI MRI data stands: DTI (recipe v2) and T1, by group. Counts only.
 
+This is the script behind the cohort's exclusion counts in docs/mri/versions.md (no usable DTI
+series, rejected by the quality check), so keep it: CLAUDE.md 3.6 needs every quoted count to
+come from a script.
+
 Reads, on the Mac (after `sync.sh pull`):
   data/raw/ida/idaSearch_*.csv            group (PD / Control) of each subject
   data/interim/*conversion*.csv           who has a converted DTI / T1 (status "ok")
