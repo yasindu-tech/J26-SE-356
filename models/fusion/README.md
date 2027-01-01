@@ -25,6 +25,13 @@ nothing real to train one on, and the team will not invent paired data.
 - Each test's contribution (its strength and direction). These multiply exactly to the result,
   so this explanation needs no estimation. Each module's own reasons sit one click below.
 
+## Running it from the app (`src/combine_cli.py`)
+
+The backend runs `combine_cli.py` as a separate process: one patient's test results in as JSON
+on stdin, the result out as JSON. It also returns the chance for the same results at clinics
+where 1, 2 or 5 in 100 have Parkinson's (exact: the same strengths on each starting chance).
+Files that are not band tables (the walking-item table) are listed as ignored, never used.
+
 ## Known assumption
 
 The rule assumes the tests do not repeat each other's evidence. It is checked on paired data
