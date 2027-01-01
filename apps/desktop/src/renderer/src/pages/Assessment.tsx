@@ -9,6 +9,10 @@ import { VoiceAnalysisProgress } from "../components/VoiceAnalysisProgress";
 import { VoicePicker } from "../components/VoicePicker";
 import { VoiceResultCard } from "../components/VoiceResultCard";
 import { MriResultView } from "../components/MriResultView";
+import { CombinedScreen } from "../components/CombinedScreen";
+import type { FinishedParts, GaitOutcome } from "../screening/screeningInputs";
+import type { ModuleKey } from "../screening/screeningTypes";
+import type { ClinicRate } from "../screening/screeningView";
 import { InfoTip } from "../components/InfoTip";
 import { ProgressPanel } from "../components/MriProgress";
 import { PageHeader } from "../components/PageHeader";
@@ -50,13 +54,13 @@ import {
 import "./MriAnalysis.css";
 import "./Assessment.css";
 
-// The assessment workflow from the approved design: 1 Setup, 2 Analysis, 3 Result. The
-// design combines gait, tapping, voice and MRI into one result; here each part is its own
-// upload, is processed on its own and gets its own result, because the step that combines
-// them (fusion) is not built. MRI, gait and voice can be uploaded in this build, alone or
-// together; tapping is shown so the whole intended workflow is visible, and is marked as not
-// built. Voice differs in one way: the backend answers with the result in a few seconds and
-// keeps neither the recording nor the result, so a voice part has no id and no Home row.
+// The assessment workflow from the approved design: 1 Setup, 2 Analysis, 3 Result. Each part
+// (gait, finger tapping, voice, MRI) is its own upload, is processed on its own and gets its
+// own result. Once the parts have ended, the combined screening result multiplies each part's
+// evidence into one chance and one referral decision (models/fusion/src/evidence_rule.py);
+// each part's own result stays one click down. Voice differs in one way: the backend answers
+// with the result in a few seconds and keeps neither the recording nor the result, so a voice
+// part has no id and no Home row.
 
 type Screen =
   | { view: "patient" }
@@ -71,10 +75,8 @@ type Screen =
   | { view: "voice-analysis"; fileName: string; uploaded: number; since: number | null }
   | { view: "voice-result"; outcome: VoiceOutcome }
   | { view: "tapping-analysis"; id: string }
-  | { view: "tapping-result"; outcome: TappingOutcome };
-
-/** How a gait analysis ended: a record (scored or not), or a failure with no record. */
-type GaitOutcome = { kind: "record"; id: string; result: GaitResult } | { kind: "failed"; message: string };
+  | { view: "tapping-result"; outcome: TappingOutcome }
+  | { view: "combined"; from: FinishedParts; mriId: string | null };
 
 
 /** The parts of one assessment that were started, and how each ended once it has. */
@@ -118,6 +120,7 @@ const STAGE_HINT: Record<Screen["view"], string> = {
   "voice-result": "Each part has its own result.",
   "tapping-analysis": "Each part is processed on its own.",
   "tapping-result": "Each part has its own result.",
+  combined: "All parts combined into one screening result.",
 };
 
 function stageOf(view: Screen["view"]): number {
@@ -139,6 +142,7 @@ function stageOf(view: Screen["view"]): number {
     case "gait-result":
     case "voice-result":
     case "tapping-result":
+    case "combined":
       return 4;
   }
 }
@@ -255,6 +259,7 @@ export function Assessment({
   open = null,
   eddyProfile,
   confirmFast,
+  clinicRate,
   clinician,
   onHome,
   onOpenVoice,
@@ -266,6 +271,8 @@ export function Assessment({
   /** From Settings: the DTI motion correction new analyses use. */
   eddyProfile: EddyProfile;
   confirmFast: boolean;
+  /** From Settings: how many in 100 people screened here have Parkinson's. */
+  clinicRate: ClinicRate;
   onHome: () => void;
   onOpenVoice: () => void;
   onOpenTapping: () => void;
@@ -445,6 +452,25 @@ export function Assessment({
 
   function tappingFinished(status: TappingRunStatus): void {
     setScreen({ view: "tapping-result", outcome: tappingOutcomeFor(status) });
+  }
+
+  /** The combined result of every part that has ended; `current` is the part on screen now. */
+  function showCombined(current: Partial<FinishedParts> = {}, mriId: string | null = null): void {
+    const from: FinishedParts = {
+      mri: current.mri ?? parts?.mri?.result ?? null,
+      voice: current.voice ?? parts?.voice ?? null,
+      tapping: current.tapping ?? parts?.tapping?.outcome ?? null,
+      gait: current.gait ?? parts?.gait?.outcome ?? null,
+    };
+    go({ view: "combined", from, mriId: mriId ?? parts?.mri?.id ?? null });
+  }
+
+  /** From the combined result, one click down to a part's own result (its reasons). */
+  function openPart(from: FinishedParts, mriId: string | null, module: ModuleKey): void {
+    if (module === "mri" && from.mri && mriId) setScreen({ view: "result", id: mriId, result: from.mri });
+    else if (module === "voice" && from.voice) setScreen({ view: "voice-result", outcome: from.voice });
+    else if (module === "tapping" && from.tapping) setScreen({ view: "tapping-result", outcome: from.tapping });
+    else if (module === "gait" && from.gait) setScreen({ view: "gait-result", outcome: from.gait });
   }
 
   /** The analyses that started: one part goes to its own screen, two or more to the parts screen. */
@@ -668,6 +694,7 @@ export function Assessment({
             )
           }
           onOpenTapping={(outcome) => setScreen({ view: "tapping-result", outcome })}
+          onCombined={() => showCombined()}
           onHome={onHome}
         />
       )}
@@ -690,6 +717,7 @@ export function Assessment({
           gaitState={gaitStripState(parts?.gait ?? null)}
           tappingState={tappingStripOf(parts?.tapping ?? null)}
           onAnotherRecording={anotherRecording}
+          onCombined={() => showCombined({ voice: screen.outcome })}
           onHome={onHome}
           {...(partCount(parts) > 1 ? { onBackToParts: () => go({ view: "parts" }) } : {})}
           onNewAssessment={() => {
@@ -740,6 +768,7 @@ export function Assessment({
           voiceState={voiceStripState(parts?.voice ?? null)}
           onAnotherVideo={() => anotherTapping(false)}
           onTryAgain={() => anotherTapping(true)}
+          onCombined={() => showCombined({ tapping: screen.outcome })}
           onHome={onHome}
           {...(partCount(parts) > 1 ? { onBackToParts: () => go({ view: "parts" }) } : {})}
           onNewAssessment={() => {
@@ -756,6 +785,7 @@ export function Assessment({
           videoSeconds={form.videoSeconds}
           onAnotherVideo={() => anotherVideo(false)}
           onTryAgain={() => anotherVideo(true)}
+          onCombined={() => showCombined({ gait: screen.outcome })}
           onHome={onHome}
           mriState={mriStripState(parts?.mri ?? null)}
           voiceState={voiceStripState(parts?.voice ?? null)}
@@ -769,6 +799,44 @@ export function Assessment({
         />
       )}
 
+      {screen.view === "combined" && (
+        <div className="asm__stack">
+          <PartsStrip
+            mri={screen.from.mri ? screen.from.mri.status : mriStripState(parts?.mri ?? null)}
+            gait={screen.from.gait ? gaitStripState({ id: "", outcome: screen.from.gait }) : "none"}
+            voice={voiceStripState(screen.from.voice)}
+            tapping={screen.from.tapping ? tappingStripOf({ id: "", outcome: screen.from.tapping }) : "none"}
+          />
+          <CombinedScreen
+            parts={screen.from}
+            clinicRate={clinicRate}
+            onOpenPart={(module) => openPart(screen.from, screen.mriId, module)}
+          />
+          <div className="asm__buttons">
+            {partCount(parts) > 1 ? (
+              <button type="button" className="btn btn--outline" onClick={() => go({ view: "parts" })}>
+                ← Back to parts
+              </button>
+            ) : (
+              <button type="button" className="btn btn--outline" onClick={onHome}>
+                ← Home
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn--outline"
+              onClick={() => {
+                setLabel(null);
+                setForm(EMPTY_FORM);
+                go({ view: "patient" });
+              }}
+            >
+              Start a new assessment
+            </button>
+          </div>
+        </div>
+      )}
+
       {screen.view === "result" && (
         <div className="asm__stack">
           <PartsStrip
@@ -777,7 +845,7 @@ export function Assessment({
             voice={voiceStripState(parts?.voice ?? null)}
             tapping={tappingStripOf(parts?.tapping ?? null)}
           />
-          <p className="note asm__lead">{NO_COMBINED_RESULT}</p>
+          <CombinedCallout onCombined={() => showCombined({ mri: screen.result }, screen.id)} />
           <MriResultView result={screen.result} />
           <section className="asm__others" aria-label="Parts that were not provided">
             {PARTS.filter(
@@ -863,6 +931,7 @@ function PartsScreen({
   onOpenVoice,
   onTappingDone,
   onOpenTapping,
+  onCombined,
   onHome,
 }: {
   parts: PartsState;
@@ -874,6 +943,8 @@ function PartsScreen({
   onOpenVoice: (outcome: VoiceOutcome) => void;
   onTappingDone: (status: TappingRunStatus) => void;
   onOpenTapping: (outcome: TappingOutcome) => void;
+  /** Opens the combined screening result of every part that has ended. */
+  onCombined: () => void;
   onHome: () => void;
 }) {
   const { mri, gait, voice, tapping } = parts;
@@ -889,9 +960,25 @@ function PartsScreen({
       />
       <p className="note asm__lead">
         {allDone
-          ? `${count === 2 ? "Both" : "All"} parts are ready. Open each result on its own.`
+          ? `${count === 2 ? "Both" : "All"} parts are ready. See them combined, or open each result on its own.`
           : `${["One", "Two", "Three", "Four"][count - 1] ?? "Several"} parts are being analysed. Each is processed on its own, and you can open one as soon as it is ready.`}
       </p>
+
+      {allDone && (
+        <section className="card asm__combined-card" aria-label="Combined screening result">
+          <div>
+            <p className="eyebrow">Combined screening result</p>
+            <h2 className="card__title">Weigh every part together</h2>
+            <p className="note">
+              One chance of Parkinson&rsquo;s and one referral decision, with what each part added and what was
+              missing.
+            </p>
+          </div>
+          <button type="button" className="btn btn--primary" onClick={onCombined}>
+            See the combined result →
+          </button>
+        </section>
+      )}
 
       {voice && (
         <section className="card" aria-label="Voice part">
@@ -999,6 +1086,23 @@ function PartsScreen({
   );
 }
 
+// ------------------------------------------------------------ combined callout
+
+/** On a part's own result: the way to the combined screening result of every part that ended. */
+function CombinedCallout({ onCombined }: { onCombined: () => void }) {
+  return (
+    <div className="asm__combined">
+      <p className="note">
+        This is one part&rsquo;s own result. The combined screening result weighs every part that has
+        ended; a part that was not added is never counted as normal.
+      </p>
+      <button type="button" className="btn btn--primary" onClick={onCombined}>
+        Combined screening result →
+      </button>
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ parts strip
 
 type MriState = "running" | "scored" | "abstained" | "failed" | "queued";
@@ -1048,6 +1152,7 @@ function GaitResultPage({
   videoSeconds,
   onAnotherVideo,
   onTryAgain,
+  onCombined,
   onHome,
   onBackToParts,
   onNewAssessment,
@@ -1065,6 +1170,8 @@ function GaitResultPage({
   videoSeconds: number | null;
   onAnotherVideo: () => void;
   onTryAgain: () => void;
+  /** Opens the combined screening result of every part that has ended. */
+  onCombined: () => void;
   onHome: () => void;
   /** Set when MRI was analysed with it: the way back to the parts screen. */
   onBackToParts?: () => void;
@@ -1075,7 +1182,7 @@ function GaitResultPage({
   return (
     <div className="asm__stack">
       <PartsStrip mri={mriState} gait={state} voice={voiceState} tapping={tappingState} />
-      <p className="note asm__lead">{NO_COMBINED_RESULT}</p>
+      <CombinedCallout onCombined={onCombined} />
       {outcome.kind === "record" ? (
         <GaitResultView
           result={outcome.result}
@@ -1148,6 +1255,7 @@ function TappingResultPage({
   voiceState,
   onAnotherVideo,
   onTryAgain,
+  onCombined,
   onHome,
   onBackToParts,
   onNewAssessment,
@@ -1158,6 +1266,8 @@ function TappingResultPage({
   voiceState: MriState | "none";
   onAnotherVideo: () => void;
   onTryAgain: () => void;
+  /** Opens the combined screening result of every part that has ended. */
+  onCombined: () => void;
   onHome: () => void;
   /** Set when other parts were analysed with it: the way back to the parts screen. */
   onBackToParts?: () => void;
@@ -1166,7 +1276,7 @@ function TappingResultPage({
   return (
     <div className="asm__stack">
       <PartsStrip mri={mriState} gait={gaitState} voice={voiceState} tapping={tappingStripState(outcome)} />
-      <p className="note asm__lead">{NO_COMBINED_RESULT}</p>
+      <CombinedCallout onCombined={onCombined} />
       {outcome.kind === "scored" ? (
         <TappingResultView result={outcome.result} />
       ) : (
@@ -1231,6 +1341,7 @@ function VoiceResultPage({
   gaitState,
   tappingState,
   onAnotherRecording,
+  onCombined,
   onHome,
   onBackToParts,
   onNewAssessment,
@@ -1241,6 +1352,8 @@ function VoiceResultPage({
   gaitState: MriState | "none";
   tappingState: MriState | "none";
   onAnotherRecording: () => void;
+  /** Opens the combined screening result of every part that has ended. */
+  onCombined: () => void;
   onHome: () => void;
   /** Set when other parts were analysed with it: the way back to the parts screen. */
   onBackToParts?: () => void;
@@ -1249,7 +1362,7 @@ function VoiceResultPage({
   return (
     <div className="asm__stack">
       <PartsStrip mri={mriState} gait={gaitState} voice={voiceStripState(outcome)} tapping={tappingState} />
-      <p className="note asm__lead">{NO_COMBINED_RESULT}</p>
+      <CombinedCallout onCombined={onCombined} />
       {outcome.kind === "result" ? (
         <VoiceResultCard result={outcome.result} />
       ) : (

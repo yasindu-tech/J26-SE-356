@@ -1,4 +1,5 @@
 import type { EddyProfile } from "../mri/mriTypes";
+import { CLINIC_RATES, type ClinicRate } from "../screening/screeningView";
 
 // Preferences kept on this computer (not on the backend, not per person). They hold no
 // patient data and no credentials: the sign-in tokens stay in memory only (api/session.ts).
@@ -18,11 +19,17 @@ export interface Settings {
     /** Ask before starting an analysis with the unvalidated fast setting. */
     confirmFast: boolean;
   };
+  screening: {
+    /** How many in 100 people this clinic screens have Parkinson's: the starting chance of the
+     *  combined result. 1, 2 or 5 (CLAUDE.md 3.4), until an age-based rate is sourced. */
+    clinicRate: ClinicRate;
+  };
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   general: { startPage: "home" },
   mri: { eddyProfile: "full", confirmFast: true },
+  screening: { clinicRate: 2 },
 };
 
 const STORAGE_KEY = "pdxai.desktop.settings.v1";
@@ -36,15 +43,19 @@ export function parseSettings(raw: unknown): Settings {
   const out: Settings = {
     general: { ...DEFAULT_SETTINGS.general },
     mri: { ...DEFAULT_SETTINGS.mri },
+    screening: { ...DEFAULT_SETTINGS.screening },
   };
   if (!isRecord(raw)) return out;
-  const { general, mri } = raw;
+  const { general, mri, screening } = raw;
   if (isRecord(general) && (general.startPage === "home" || general.startPage === "assessment")) {
     out.general.startPage = general.startPage;
   }
   if (isRecord(mri)) {
     if (mri.eddyProfile === "full" || mri.eddyProfile === "fast") out.mri.eddyProfile = mri.eddyProfile;
     if (typeof mri.confirmFast === "boolean") out.mri.confirmFast = mri.confirmFast;
+  }
+  if (isRecord(screening) && CLINIC_RATES.includes(screening.clinicRate as ClinicRate)) {
+    out.screening.clinicRate = screening.clinicRate as ClinicRate;
   }
   return out;
 }

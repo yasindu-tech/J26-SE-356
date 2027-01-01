@@ -140,6 +140,10 @@ export interface MriResult {
   error: string | null;
   model_version: string | null;
   model_set: string | null;
+  /** The feature set the model was trained on (fs1, fs2, fs3). Absent in older results. */
+  feature_set?: string | null;
+  /** Key of the strength table built for this model; absent or null in older results. */
+  fusion_model_version?: string | null;
   availability: Record<string, boolean>;
   inputs: Record<string, MriSeriesInput>;
   validation: { usable: boolean; problems: string[] } | null;

@@ -77,6 +77,26 @@ video is never shown; only its hashed ref is. The "Open the finger-tapping demo"
 Streamlit research demo, `main/tappingWindow.ts`) is kept. The tapping IPC contract is in
 `shared/tappingIpc.ts`; the renderer reaches it through `tapping/tappingBridge.ts`.
 
+## Combined screening result (`components/CombinedResultView.tsx`)
+
+Once the parts of an assessment have ended, the parts screen (and each part's own result) offers
+**Combined screening result**. The desktop turns each part's result into one 0-1 score
+(`screening/screeningInputs.ts`, the recipes in `docs/fusion/score-and-strength-table-contract.md`),
+sends them to `POST /api/v1/screening/combine`, and shows:
+
+1. the decision (refer to a specialist, retest in 2 to 3 months, or no referral needed), or the
+   chance alone with "referral lines not set yet" until the team has agreed them;
+2. the chance with its 95% range, and a wider dashed range for where it could land if the
+   missing tests were done;
+3. each test's strength (×2.38 towards Parkinson's, ×0.60 away), with a link one click down to
+   that part's own reasons;
+4. what was not counted and why (not added, no strength table yet, not usable);
+5. the same results at clinics where 1, 2 or 5 in 100 have Parkinson's.
+
+The starting chance is the clinic rate chosen in **Settings → Combined result** (1, 2 or 5 in
+100; 2 by default). Adjusting it for age is not built yet. Nothing about the combined result is
+stored.
+
 ## Setup
 ```bash
 cp .env.example .env   # set VITE_API_BASE_URL if the backend isn't on localhost:8000

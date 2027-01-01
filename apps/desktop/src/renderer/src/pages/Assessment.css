@@ -491,3 +491,23 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* The way to the combined screening result, on the parts screen and on each part's own result. */
+.asm__combined {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  padding: 12px 16px;
+  border: 1px solid var(--color-primary-muted);
+  border-radius: var(--radius-md);
+  background: var(--color-primary-tint);
+}
+
+.asm__combined-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  border-left: 6px solid var(--color-primary);
+  background: linear-gradient(90deg, var(--color-primary-tint), var(--color-surface) 60%);
+}

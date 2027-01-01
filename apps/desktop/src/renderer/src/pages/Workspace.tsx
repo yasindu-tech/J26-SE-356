@@ -136,6 +136,7 @@ export function Workspace({ clinician, onSignOut }: { clinician: string; onSignO
             clinician={clinician}
             eddyProfile={settings.mri.eddyProfile}
             confirmFast={settings.mri.confirmFast}
+            clinicRate={settings.screening.clinicRate}
             onHome={() => {
               setOpened(null);
               setScreen("home");
