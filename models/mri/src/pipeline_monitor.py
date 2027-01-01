@@ -18,11 +18,14 @@ to the latest run only, or to one earlier run.
     /predict     single uploads scored by predict_scan.py (the app's MRI path)
     /train       model training: how the people were split, every model's metrics with
                  95% CIs, and the two mandatory controls (train_mri.py)
+    /cloud       a long DTI run on a cloud machine: whole-project progress and finish
+                 time, cost so far and projected (estimates), CPU/memory/disk health
 
 API (used by the pages, also handy for other tools):
     GET  /api/state?pipeline=t1[&run=latest|<id>] state as JSON (default: all runs combined)
     GET  /api/runs?pipeline=t1               list of runs
     GET  /api/stream?pipeline=t1             live updates (Server-Sent Events)
+    GET  /api/cloud                          the /cloud page's state (counts, times, money)
     POST /api/events                         receive events from a pipeline on another
                                              machine (pipeline flag --events-url)
 
@@ -34,6 +37,10 @@ and pass the same token in the URL the pipeline uses.
 Usage (from the repo root):
     python models/mri/src/pipeline_monitor.py              # then open http://127.0.0.1:8765
     python models/mri/src/preprocess_t1.py                 # in another terminal
+
+On a cloud machine, start it there (it stays on 127.0.0.1, nothing is opened to the
+internet) and look at it from the Mac through an SSH tunnel:
+    ssh -i <key.pem> -N -L 8765:127.0.0.1:8765 ubuntu@<ip>   # open http://127.0.0.1:8765/cloud
 """
 
 from __future__ import annotations
@@ -47,6 +54,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from cloud_status import CloudConfig, MachineReader, cloud_state
 from progress import (
     RUNS_DIR,
     combine_runs,
@@ -242,6 +250,7 @@ def page(title: str, active: str, body: str, script: str) -> str:
         f'<a href="{href}" class="{"on" if key == active else ""}">{name}</a>'
         for key, href, name in (("home", "/", "Overview"),)
         + tuple((p, f"/{p}", NAMES[p]) for p in PIPELINES)
+        + (("cloud", "/cloud", "Cloud"),)
     )
     return f"""<!doctype html><html><head><meta charset="utf-8"><title>{title}</title>
 <meta name="viewport" content="width=device-width,initial-scale=1"><style>{STYLE}</style></head>
@@ -275,11 +284,18 @@ function card(p, s){
 }
 function render(){ document.getElementById('cards').innerHTML =
   Object.keys(NAMES).map(p=> S[p] ? card(p,S[p]) : '').join(''); }
-Object.keys(NAMES).forEach(p=>{
+// One live stream per pipeline. Browsers allow only ~6 open connections per site, so
+// close them all the moment a link is followed; otherwise the next page cannot load.
+const STREAMS = Object.keys(NAMES).map(p=>{
   const es = new EventSource('/api/stream?pipeline='+p);
   es.onmessage = e => { S[p] = JSON.parse(e.data); render(); live(true); };
   es.onerror = () => live(false);
+  return es;
 });
+function closeStreams(){ STREAMS.forEach(es=>es.close()); }
+document.addEventListener('click', e=>{ if(e.target.closest('a')) closeStreams(); }, true);
+window.addEventListener('pagehide', closeStreams);
+window.addEventListener('beforeunload', closeStreams);
 """
 
 DETAIL_BODY = """<div style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap">
@@ -439,12 +455,109 @@ function renderExtra(s){
 """
 
 
+CLOUD_BODY = """<h1>Cloud run</h1>
+<div class="sub" id="cloudsub">Loading…</div>
+<div id="warn"></div>
+<div class="kpis" id="hero"></div>
+<div class="cards">
+ <div class="panel"><h2><span>Whole project</span><span class="muted" id="ppct"></span></h2>
+  <div id="pbar"></div><div class="kpis" style="margin-top:14px" id="pkpis"></div></div>
+ <div class="panel"><h2><span>Batch running now</span><span class="muted" id="bname"></span></h2>
+  <div id="bbar"></div><div class="kpis" style="margin-top:14px" id="bkpis"></div></div>
+</div>
+<div class="cards">
+ <div class="panel"><h2><span>Cost (estimate)</span><span class="muted" id="rate"></span></h2>
+  <div id="credit"></div><div class="kpis" style="margin-top:14px" id="ckpis"></div>
+  <div class="muted" style="font-size:11px">Counts the time batches ran, at the prices given when
+  the monitor started. Idle time, earlier sessions and other AWS services are not included:
+  the AWS Billing page is the real figure.</div></div>
+ <div class="panel"><h2><span>Machine health</span><span class="muted" id="mname"></span></h2>
+  <div id="gauges"></div><div class="kpis" style="margin-top:14px" id="hkpis"></div></div>
+</div>"""
+
+CLOUD_JS = """
+function dur(x){ if(!x) return '–'; const d=Math.floor(x/86400);
+  return d>=2 ? `${d}d ${Math.round(x%86400/3600)}h` : fmt(x); }
+function money(x){ return x===null||x===undefined ? '–' : '$'+Number(x).toFixed(2); }
+function when(now, eta){ if(!eta) return '–'; const d = new Date((now+eta)*1000);
+  return d.toLocaleString([], {weekday:'short', day:'numeric', month:'short', hour:'2-digit', minute:'2-digit'}); }
+function kp(list){ return list.map(x=>`<div class="kpi"><div class="v" style="color:${x[2]||'inherit'}">${x[1]}</div>
+  <div class="l">${x[0]}</div></div>`).join(''); }
+function gauge(name, share, text){
+  const pct = share===null||share===undefined ? null : Math.round(100*share);
+  const col = pct===null ? 'var(--grey)' : pct>=85 ? 'var(--red)' : pct>=60 ? 'var(--yellow)' : 'var(--green)';
+  return `<div style="display:grid;grid-template-columns:90px 1fr 150px;gap:10px;align-items:center;margin:8px 0;font-size:13px">
+   <span>${name}</span><div class="bar"><div style="width:${pct??0}%;background:${col}"></div></div>
+   <span class="muted">${pct===null?'not available here':text}</span></div>`; }
+function render(s){
+  const p = s.plan, b = p.batch, pr = p.project, c = p.cost, h = s.health;
+  document.getElementById('cloudsub').textContent =
+    `${c.instance} · ${p.jobs} people at once · speed from ${p.people_timed} people timed so far`+
+    (p.people_timed ? '' : ' (estimates appear after the first person finishes)');
+  document.getElementById('warn').innerHTML = s.warnings.map(w=>
+    `<div class="panel" style="border-color:var(--yellow);color:var(--yellow);padding:10px 16px">⚠ ${esc(w)}</div>`).join('');
+  document.getElementById('hero').innerHTML = kp([
+    ['Project done', `${pr.done}/${pr.planned}`, 'var(--green)'],
+    ['Project finishes', when(s.now, pr.eta_seconds)],
+    ['Time left (project)', dur(pr.eta_seconds)],
+    ['People per hour', p.people_per_hour ?? '–'],
+    ['Spent so far', money(c.spent)],
+    ['Projected total', money(c.projected_total), c.projected_total>c.credits?'var(--red)':'inherit']]);
+  const share = pr.planned ? pr.done/pr.planned : 0;
+  document.getElementById('ppct').textContent = Math.round(100*share)+'%';
+  document.getElementById('pbar').innerHTML = bar({total:pr.planned, done:pr.done, failed:pr.failed, running:0});
+  document.getElementById('pkpis').innerHTML = kp([['Done',pr.done,'var(--green)'],['Failed',pr.failed,'var(--red)'],
+    ['Left',pr.left],['Avg / person',fmt(p.avg_person_seconds)]]);
+  if(b){
+    document.getElementById('bname').textContent = `${b.status} · ${b.run}`;
+    document.getElementById('bbar').innerHTML = bar(b);
+    document.getElementById('bkpis').innerHTML = kp([['Done',`${b.done}/${b.total}`,'var(--green)'],
+      ['Running',b.running,'var(--yellow)'],['Failed',b.failed,'var(--red)'],['Elapsed',fmt(b.elapsed_seconds)],
+      ['Time left',dur(b.eta_seconds)],['Finishes',when(s.now,b.eta_seconds)]]);
+  } else {
+    document.getElementById('bbar').innerHTML = '<span class="muted">No DTI run on this machine yet. Start one with run_batch.sh.</span>';
+  }
+  document.getElementById('rate').textContent = `$${c.hourly_price}/h machine + ${c.disk_gb} GB disk = $${c.rate_per_hour}/h`;
+  const mx = 1.1*Math.max(c.credits, c.projected_total||0, c.spent||0) || 1;
+  document.getElementById('credit').innerHTML = `<div style="position:relative;height:16px;background:var(--card);border-radius:8px;overflow:hidden">
+    <div style="position:absolute;left:0;top:0;bottom:0;width:${100*(c.projected_total||0)/mx}%;background:rgba(88,166,255,.35)"></div>
+    <div style="position:absolute;left:0;top:0;bottom:0;width:${100*(c.spent||0)/mx}%;background:var(--blue)"></div>
+    <div style="position:absolute;left:${100*c.credits/mx}%;top:0;bottom:0;border-left:2px solid var(--yellow)"></div></div>
+    <div class="muted" style="font-size:11px;margin-top:6px">dark blue = spent · light blue = projected total · yellow line = your $${c.credits} credits</div>`;
+  document.getElementById('ckpis').innerHTML = kp([['Spent (batches)',money(c.spent)],['Per person',money(c.per_person)],
+    ['Still to spend',money(c.remaining)],['Projected total',money(c.projected_total)],
+    ['Batch hours',c.run_hours],['Since boot',money(s.session.cost)]]);
+  document.getElementById('mname').textContent = `${h.cpus} CPUs · up ${fmt(h.uptime_seconds)}`;
+  const m = h.memory;
+  document.getElementById('gauges').innerHTML =
+    gauge('CPU', h.cpu_percent===null?null:h.cpu_percent/100, `${h.cpu_percent}% busy`) +
+    gauge('Memory', m?1-m.available_share:null, m?`${m.used_gb} of ${m.total_gb} GB`:'') +
+    gauge('Disk', h.disk_used_share, `${h.disk_used_gb} of ${h.disk_total_gb} GB`);
+  document.getElementById('hkpis').innerHTML = kp([['eddy running now',h.eddy_running??'–','var(--yellow)'],
+    ['Load (1 min)',h.load_1m??'–'],['CPUs',h.cpus]]);
+}
+async function poll(){
+  try { const r = await fetch('/api/cloud'); render(await r.json()); live(true); }
+  catch(e){ live(false); }
+}
+poll(); setInterval(poll, 5000);  // plain polling: no open stream, so other pages always load
+"""
+
+
 # ---------------------------------------------------------------- server
 
 
 def make_handler(
-    runs_dir: Path, token: str | None, interval: float
+    runs_dir: Path,
+    token: str | None,
+    interval: float,
+    cloud: CloudConfig | None = None,
+    disk_root: Path | None = None,
 ) -> type[BaseHTTPRequestHandler]:
+    cloud = cloud or CloudConfig()
+    disk_root = disk_root or Path.cwd()  # the disk the pipeline writes to
+    reader = MachineReader()
+
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code: int, body: bytes, ctype: str) -> None:
             self.send_response(code)
@@ -475,6 +588,11 @@ def make_handler(
                     ),
                 )
                 return self._send(200, html.encode(), "text/html; charset=utf-8")
+            if url.path == "/cloud":
+                html = page("Cloud run", "cloud", CLOUD_BODY, CLOUD_JS)
+                return self._send(200, html.encode(), "text/html; charset=utf-8")
+            if url.path == "/api/cloud":
+                return self._json(cloud_state(runs_dir, disk_root, cloud, reader))
             if url.path[1:] in PIPELINES:
                 p = url.path[1:]
                 html = page(
@@ -554,17 +672,56 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--token", help="secret required to POST events from another machine")
     ap.add_argument("--interval", type=float, default=1.0, help="seconds between live updates")
+    c = CloudConfig()
+    ap.add_argument("--instance", default=c.instance, help="Cloud page: machine type shown")
+    ap.add_argument(
+        "--hourly-price", type=float, default=c.hourly_price, help="Cloud page: USD per hour"
+    )
+    ap.add_argument(
+        "--disk-price", type=float, default=c.disk_price, help="Cloud page: USD per GB-month"
+    )
+    ap.add_argument("--credits", type=float, default=c.credits, help="Cloud page: USD credits")
+    ap.add_argument(
+        "--disk-gb", type=float, default=c.disk_gb, help="Cloud page: size of the EBS disk"
+    )
+    ap.add_argument(
+        "--project-people",
+        type=int,
+        default=c.project_people,
+        help="Cloud page: everyone the whole project must process",
+    )
+    ap.add_argument(
+        "--pipeline",
+        choices=["dti", "t1"],
+        default=c.pipeline,
+        help="Cloud page: follow the DTI batches (default) or the T1 work lists",
+    )
     args = ap.parse_args(argv)
     if args.host != "127.0.0.1" and not args.token:
         ap.error("--host other than 127.0.0.1 needs --token")
 
     server = ThreadingHTTPServer(
-        (args.host, args.port), make_handler(args.runs_dir, args.token, args.interval)
+        (args.host, args.port),
+        make_handler(
+            args.runs_dir,
+            args.token,
+            args.interval,
+            CloudConfig(
+                instance=args.instance,
+                hourly_price=args.hourly_price,
+                disk_price=args.disk_price,
+                disk_gb=args.disk_gb,
+                credits=args.credits,
+                project_people=args.project_people,
+                pipeline=args.pipeline,
+            ),
+            Path.cwd(),
+        ),
     )
     server.daemon_threads = True
     shown = "127.0.0.1" if args.host == "0.0.0.0" else args.host
     print(
-        f"MRI pipeline dashboard: http://{shown}:{args.port}   (pages: /t1 /dti /t1features /dtifeatures /train /predict, Ctrl+C)"
+        f"MRI pipeline dashboard: http://{shown}:{args.port}   (pages: /t1 /dti /t1features /dtifeatures /train /predict /cloud, Ctrl+C)"
     )
     with contextlib.suppress(KeyboardInterrupt):
         server.serve_forever()

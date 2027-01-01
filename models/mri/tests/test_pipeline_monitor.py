@@ -152,3 +152,22 @@ def test_default_view_keeps_people_from_earlier_runs(server) -> None:
     assert combined["runs_combined"] == 2
     latest = json.loads(get(base + "/api/state?pipeline=dti&run=latest")[1])
     assert (latest["total"], latest["done"]) == (1, 0)
+
+
+def test_cloud_page_and_api(server) -> None:
+    base, runs = server
+    code, body = get(base + "/cloud")
+    assert code == 200 and b"Cloud run" in body
+    rec = RunRecorder("dti", ["1", "2"], ["eddy"], runs_dir=runs)
+    rec.subject_start("1")
+    state = json.loads(get(base + "/api/cloud")[1])
+    assert state["plan"]["batch"]["running"] == 1
+    assert {"health", "plan", "warnings", "session"} <= set(state)
+
+
+def test_overview_closes_its_streams_when_leaving(server) -> None:
+    # Browsers allow ~6 open streams per site; the overview holds one per pipeline, so it
+    # must close them when a link is followed or the next page never loads.
+    base, _ = server
+    body = get(base + "/")[1].decode()
+    assert "closeStreams" in body and "pagehide" in body
