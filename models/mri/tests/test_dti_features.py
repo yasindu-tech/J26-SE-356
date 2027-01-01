@@ -194,3 +194,108 @@ def test_table_has_pseudonyms_and_rejects_duplicates(tmp_path: Path, atlases) ->
     assert table.loc[0, "subject"] == pseudonym("S0001") and "S0001" not in table.to_csv()
     with pytest.raises(f.FeatureError, match="twice"):
         f.build_table([r, r], {})
+
+
+def test_feature_set_fs2_adds_deep_grey_md_columns() -> None:
+    import t1_features as tf
+
+    try:
+        tf.use_feature_set("fs2")
+        names = f.feature_names()
+        assert "dti_L_amygdala_md_mean" in names and len(names) == 22 + 14 + 2
+    finally:
+        tf.use_feature_set(tf.DEFAULT_FEATURE_SET)
+    assert len(f.feature_names()) == 22 + 8 + 2
+
+
+# --- fs3: substantia nigra (CIT168 probabilistic atlas) ------------------------------
+
+NIGRA_AFFINE = np.diag([1.0, 1.0, 1.0, 1.0])
+NIGRA_AFFINE[0, 3] = -20.0  # voxel i sits at x = i - 20 mm: i < 20 is the left side
+
+
+def write_cit168(tmp: Path, names=("SNc", "SNr")) -> tuple[Path, Path]:
+    """16 volumes like CIT168; SNc (6) and SNr (8) as 4x4x4 cubes left and right."""
+    prob = np.zeros((*SHAPE, 16), np.float32)
+    for vol, z0 in ((6, 5), (8, 15)):
+        prob[12:16, 10:14, z0 : z0 + 4, vol] = 1.0  # left  (x = -8 .. -5 mm)
+        prob[24:28, 10:14, z0 : z0 + 4, vol] = 0.5  # right (x = +4 .. +7 mm)
+    nib.save(nib.Nifti1Image(prob, NIGRA_AFFINE), str(tmp / "cit.nii.gz"))
+    lines = [
+        f"{i}   {n}"
+        for i, n in enumerate(
+            [
+                "Pu",
+                "Ca",
+                "NAC",
+                "EXA",
+                "GPe",
+                "GPi",
+                "SNc",
+                "RN",
+                "SNr",
+                "PBP",
+                "VTA",
+                "VeP",
+                "HN",
+                "HTH",
+                "MN",
+                "STH",
+            ]
+        )
+        if n in names or n not in ("SNc", "SNr")
+    ]
+    (tmp / "labels.txt").write_text("\n".join(lines) + "\n")
+    return tmp / "cit.nii.gz", tmp / "labels.txt"
+
+
+def grid(affine=NIGRA_AFFINE) -> f.Atlas:
+    return f.Atlas(masks={}, affine=affine, shape=SHAPE)
+
+
+def test_nigra_columns_only_for_fs3() -> None:
+    try:
+        f.use_nigra(True)
+        names = f.feature_names()
+        assert len(names) == 32 + 12
+        assert {"dti_L_SNc_fa_wmean", "dti_R_SN_md_wmean"} <= set(names)
+    finally:
+        f.use_nigra(False)
+    assert len(f.feature_names()) == 32
+    assert "fs3" in f.NIGRA_SETS
+
+
+def test_nigra_split_by_midline_and_probability_weighted(tmp_path: Path) -> None:
+    prob, labels = write_cit168(tmp_path)
+    w = f.load_nigra(prob, labels, grid())
+    assert set(w) == {f"{s}_{r}" for s in "LR" for r in ("SNc", "SNr", "SN")}
+    assert w["L_SNc"].sum() == 64 and w["R_SNc"].sum() == 32  # 4x4x4 at 1.0 and at 0.5
+    assert w["L_SN"].sum() == w["L_SNc"].sum() + w["L_SNr"].sum()
+    fa = np.full(SHAPE, 0.5)
+    fa[12:16, 10:14, 5:9] = 0.3  # lower FA in the left SNc only
+    md = np.full(SHAPE, 0.0008)
+    out = f.nigra_features(fa, md, np.ones(SHAPE, bool), w)
+    assert out["dti_L_SNc_fa_wmean"] == pytest.approx(0.3)
+    assert out["dti_R_SNc_fa_wmean"] == pytest.approx(0.5)
+    assert out["dti_L_SN_fa_wmean"] == pytest.approx(0.4)  # half SNc, half SNr by weight
+    assert out["dti_L_SNc_md_wmean"] == pytest.approx(0.8)  # 10^-3 mm^2/s
+
+
+def test_nigra_mostly_outside_the_scan_fails(tmp_path: Path) -> None:
+    prob, labels = write_cit168(tmp_path)
+    w = f.load_nigra(prob, labels, grid())
+    covered = np.ones(SHAPE, bool)
+    covered[:, :, :8] = False  # the scan misses most of the SNc (z 5..8)
+    with pytest.raises(f.FeatureError, match="SNc only"):
+        f.nigra_features(np.full(SHAPE, 0.5), np.full(SHAPE, 8e-4), covered, w)
+
+
+def test_nigra_atlas_on_another_grid_or_without_labels_fails(tmp_path: Path) -> None:
+    prob, labels = write_cit168(tmp_path)
+    with pytest.raises(f.FeatureError, match="same grid"):
+        f.load_nigra(prob, labels, grid(np.eye(4)))
+    prob2, labels2 = write_cit168(tmp_path, names=("SNr",))
+    with pytest.raises(f.FeatureError, match="SNc"):
+        f.load_nigra(prob2, labels2, grid())
+    with pytest.raises(f.FeatureError, match="not found"):
+        f.load_nigra(tmp_path / "nope.nii.gz", labels, grid())

@@ -133,18 +133,80 @@ def best_single_feature(x: pd.DataFrame, y: np.ndarray) -> str:
     return max(scores, key=lambda c: (scores[c], c))
 
 
+# ------------------------------------------------------------------ harmonisation modes
+
+# "strict" is the method of this project and the only one whose numbers may be quoted. The
+# others exist only for the leakage experiment of the MRI proposal's baseline ladder
+# ("leakage-permitting variant of this pipeline"): they show on our own data how much a
+# careless pipeline inflates the score, and that the two controls catch it.
+#   leaky_dx  ComBat fitted on EVERYONE (test people included) before the split, with the
+#             diagnosis kept as a covariate: the common published practice, and the leak
+#             Saqib & Horovitz measured (0.902 -> 0.550). Applying it needs each test
+#             person's diagnosis, which is exactly the leak.
+#   leaky     ComBat fitted on everyone before the split, age and sex only (no diagnosis)
+#   none      no harmonisation at all: the model may learn the scanner
+HARMONISATION_MODES = ("strict", "leaky_dx", "leaky", "none")
+LEAKAGE_WARNING = (
+    "LEAKAGE EXPERIMENT ({mode}): this run breaks the project's harmonisation rule on "
+    "purpose, to measure what a careless pipeline reports. Do not quote its numbers as model "
+    "performance; compare them with the strict run only."
+)
+
+
+def _check_mode(mode: str) -> None:
+    if mode not in HARMONISATION_MODES:
+        raise ValueError(f"unknown harmonisation {mode!r}; use one of {HARMONISATION_MODES}")
+
+
+def harmonise_everyone(data: ModelData, mode: str) -> dict[str, pd.DataFrame]:
+    """The non-strict modes: every person's features as the model will see them, per modality.
+
+    leaky / leaky_dx fit ONE ComBat on all people at once (the leak); none returns the raw
+    features. Columns ComBat cannot estimate are left out, as in the strict mode.
+    """
+    _check_mode(mode)
+    if mode == "strict":
+        raise ValueError("strict harmonisation is fitted per fold (harmonise_fold), never here")
+    out = {}
+    cov = data.covariates()
+    if mode == "leaky_dx":
+        cov = np.column_stack([cov, data.y])  # the diagnosis as a covariate: the leak
+    for g, cols in data.groups.items():
+        x = data.features[cols].to_numpy(dtype=float)
+        if mode == "none":
+            out[g] = pd.DataFrame(x, columns=cols)
+            continue
+        b = data.batches[g]
+        keep = harmonisable_columns(x, b, cov)
+        kept = [c for c, k in zip(cols, keep, strict=True) if k]
+        x = x[:, keep]
+        out[g] = pd.DataFrame(ComBat().fit(x, b, cov).transform(x, b, cov), columns=kept)
+    return out
+
+
 # ------------------------------------------------------------------ one fold
 
 
 def harmonise_fold(
-    data: ModelData, train: np.ndarray, test: np.ndarray, dropped: Counter | None = None
+    data: ModelData,
+    train: np.ndarray,
+    test: np.ndarray,
+    dropped: Counter | None = None,
+    mode: str = "strict",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """ComBat per modality, fitted on the training people only, applied to the test people.
+
+    ``mode`` other than "strict" is the leakage experiment only (see HARMONISATION_MODES).
 
     Columns ComBat cannot estimate from this fold's training people (no variance inside a
     scanner group, e.g. pallidum CSF share is 0 for almost everyone) are left out of this
     fold and counted in ``dropped``. The check uses the training rows only.
     """
+    _check_mode(mode)
+    if mode != "strict":
+        everyone = harmonise_everyone(data, mode)
+        h = pd.concat(everyone.values(), axis=1)
+        return h.iloc[train].reset_index(drop=True), h.iloc[test].reset_index(drop=True)
     cov = data.covariates()
     tr_parts, te_parts = [], []
     for g, cols in data.groups.items():
@@ -172,11 +234,13 @@ def fit_predict_fold(
     models: dict[str, list[str] | None],
     seed: int,
     dropped: Counter | None = None,
+    mode: str = "strict",
 ) -> dict[str, np.ndarray]:
-    """Test-set probabilities of every model, all learned from the training people only."""
+    """Test-set probabilities of every model, all learned from the training people only
+    (in the strict mode; the leakage modes let the harmonisation see everyone)."""
     assert_subject_disjoint(train, test, data.subjects)
     y_tr = data.y[train]
-    h_tr, h_te = harmonise_fold(data, train, test, dropped)
+    h_tr, h_te = harmonise_fold(data, train, test, dropped, mode)
     out = {}
     for name, groups in models.items():
         if groups is None:
@@ -228,8 +292,11 @@ def run_cv(
     seed: int = 0,
     on_fold=None,
     dropped: Counter | None = None,
+    mode: str = "strict",
 ) -> dict[str, np.ndarray]:
     """Out-of-fold probabilities, shape (repeats, people), for every model.
+
+    ``mode`` is the harmonisation (HARMONISATION_MODES); only "strict" gives quotable numbers.
 
     ``y`` replaces the true labels (used by the permutation control); the folds are then
     built on the replaced labels too, as a real run would. ``on_fold(done, total)`` is
@@ -240,7 +307,9 @@ def run_cv(
     folds = make_folds(run, labels, n_splits, n_repeats, seed)
     probs = {m: np.full((n_repeats, run.n), np.nan) for m in models}
     for i, f in enumerate(folds, 1):
-        pred = fit_predict_fold(run, f.train_idx, f.test_idx, models, seed + f.repeat, dropped)
+        pred = fit_predict_fold(
+            run, f.train_idx, f.test_idx, models, seed + f.repeat, dropped, mode
+        )
         for m, p in pred.items():
             probs[m][f.repeat, f.test_idx] = p
         if on_fold is not None:
@@ -267,6 +336,9 @@ class ModelReport:
     specificity: float
     ppv: dict[str, float]
     auc_vs_age_sex: tuple[float, float, float] | None = None  # diff, low, high
+    # AUC of the scores averaged over repeats (what the 95% CI is computed on). With no real
+    # signal, cross-validated scores can be pushed below 0.5, so this can differ from auc_mean.
+    auc_pooled: float | None = None
 
     @property
     def beats_age_sex(self) -> bool | None:
@@ -286,6 +358,9 @@ class SetReport:
     split: dict = field(default_factory=dict)
     # feature -> number of fold fits it was left out of (ComBat could not estimate it)
     dropped_features: dict[str, int] = field(default_factory=dict)
+    # objective SO4: does the main model beat each simpler rung, on the same people?
+    comparisons: list[dict] = field(default_factory=list)
+    harmonisation: str = "strict"  # anything else is the leakage experiment (not quotable)
 
     @property
     def valid(self) -> bool:
@@ -317,9 +392,52 @@ def summarise_models(y: np.ndarray, probs: dict[str, np.ndarray], n_boot: int, s
                 specificity=s.specificity,
                 ppv={f"{k:.0%}": v for k, v in s.ppv.items()},
                 auc_vs_age_sex=vs,
+                auc_pooled=float(s.auc),
             )
         )
     return reports
+
+
+# The comparisons that answer "does T1 + DTI beat each part alone" (MRI proposal, SO4).
+COMPARISONS = {
+    "paired": [
+        ("lgbm_t1dti", "lgbm_t1"),
+        ("lgbm_t1dti", "lgbm_dti"),
+        ("lgbm_t1dti", "best_single"),
+    ],
+}
+
+
+def compare_models(
+    y: np.ndarray, probs: dict[str, np.ndarray], pairs, n_boot: int, seed: int
+) -> list[dict]:
+    """AUC(a) - AUC(b) on the same people: a bootstrap 95% CI over people on the scores averaged
+    over repeats, and the mean and SD of the difference repeat by repeat. A model is called
+    better only when the whole CI is above zero (worse: below zero); otherwise no clear
+    difference, which is reported as a finding, not hidden."""
+    out = []
+    for a, b in pairs:
+        if a not in probs or b not in probs:
+            continue
+        d, lo, hi = paired_difference_ci(
+            y, probs[a].mean(axis=0), probs[b].mean(axis=0), auc, n_boot=n_boot, seed=seed
+        )
+        per_repeat = [auc(y, ra) - auc(y, rb) for ra, rb in zip(probs[a], probs[b], strict=True)]
+        verdict = "better" if lo > 0 else "worse" if hi < 0 else "no clear difference"
+        out.append(
+            {
+                "model": a,
+                "against": b,
+                "auc_difference": d,
+                "ci": [lo, hi],
+                "per_repeat_mean": float(np.mean(per_repeat)),
+                "per_repeat_sd": float(np.std(per_repeat)),
+                "repeats_better": int(sum(x > 0 for x in per_repeat)),
+                "repeats": len(per_repeat),
+                "verdict": verdict,
+            }
+        )
+    return out
 
 
 def _control(result: ControlResult) -> dict:
@@ -341,7 +459,9 @@ def run_set(
     n_boot: int = 2000,
     seed: int = 0,
     recorder: RunRecorder | NullRecorder | None = None,
+    mode: str = "strict",
 ) -> tuple[SetReport, dict[str, np.ndarray]]:
+    _check_mode(mode)
     rec = recorder or NullRecorder()
     name = data.name
     models = models_for(data)
@@ -356,6 +476,7 @@ def run_set(
             seed,
             on_fold=lambda i, n: rec.note(name, "cv", f"fold {i} of {n}", every_s=2.0),
             dropped=dropped,
+            mode=mode,
         )
     with rec.step(name, "metrics"):
         report = SetReport(
@@ -368,6 +489,8 @@ def run_set(
                 for g, b in data.batches.items()
             },
             models=summarise_models(data.y, probs, n_boot, seed),
+            comparisons=compare_models(data.y, probs, COMPARISONS.get(name, []), n_boot, seed),
+            harmonisation=mode,
         )
 
     # site gate on out-of-fold harmonised features (one repeat of the same kind of folds;
@@ -376,8 +499,20 @@ def run_set(
     report.split = split_summary(data, folds, n_splits, n_repeats)
     report.dropped_features = dict(sorted(dropped.items()))
     pairs = [(f.train_idx, f.test_idx) for f in folds]
+    everyone = harmonise_everyone(data, mode) if mode != "strict" else {}
     with rec.step(name, "site_gate"):
         for g, cols in data.groups.items():
+            if mode != "strict":
+                # the gate scores exactly what the leaky models were given
+                x_seen = everyone[g].to_numpy(dtype=float)
+                gate = site_prediction_gate(
+                    x_seen, data.batches[g], gate_permutations, seed=seed, raise_on_fail=False
+                )
+                raw = data.features[cols].to_numpy(dtype=float)
+                report.site_gate[g] = _control(gate) | {
+                    "before_harmonisation": site_predictability(raw, data.batches[g], seed)
+                }
+                continue
             x = data.features[cols].to_numpy(dtype=float)
             cov = data.covariates()
             # the gate scores the columns the models can use: those ComBat can fit in every fold
@@ -398,7 +533,9 @@ def run_set(
     done = [0]
 
     def evaluate(y_perm: np.ndarray) -> float:
-        p = run_cv(data, {main: models[main]}, y_perm, n_splits, permutation_repeats, seed)[main]
+        p = run_cv(
+            data, {main: models[main]}, y_perm, n_splits, permutation_repeats, seed, mode=mode
+        )[main]
         done[0] += 1
         rec.note(name, "permutation", f"shuffle {done[0]} of {n_permutations}", every_s=2.0)
         return float(np.mean([balanced_accuracy(y_perm, r) for r in p]))
@@ -448,15 +585,29 @@ def _fmt_ci(ci) -> str:
 
 
 def markdown(reports: list[SetReport], settings: dict) -> str:
+    mode = settings.get("harmonisation", "strict")
     lines = ["# MRI model results", ""]
-    lines.append(f"Run: {settings['time']}  |  code: {settings['commit']}")
+    if mode != "strict":
+        lines = [
+            "# MRI model results: LEAKAGE EXPERIMENT",
+            "",
+            "> **" + LEAKAGE_WARNING.format(mode=mode) + "**",
+            "",
+        ]
+    dirty = " (uncommitted changes)" if settings.get("code_dirty") else ""
+    lines.append(f"Run: {settings['time']}  |  code: {settings['commit']}{dirty}")
+    for name, fs in settings.get("feature_sets", {}).items():
+        lines.append(f"Features {name}: feature set {fs}")
     lines.append(
         f"{settings['folds']}-fold x {settings['repeats']} repeats, subject-wise. "
         "Every score comes from models that never saw that person."
     )
     lines.append("")
+    lines.append(f"Harmonisation: {mode}")
     for r in reports:
         status = "VALID" if r.valid else "INVALID: a mandatory control failed, do not quote"
+        if mode != "strict":
+            status = "leakage experiment, controls " + ("passed" if r.valid else "FAILED")
         lines += [f"## Set: {r.name} ({status})", ""]
         lines.append(
             f"{r.n} people ({r.n_pd} PD, {r.n - r.n_pd} control), {r.n_features} features. "
@@ -477,8 +628,8 @@ def markdown(reports: list[SetReport], settings: dict) -> str:
             )
         lines += [
             "",
-            "| Model | AUC mean +- SD | AUC 95% CI | Bal. acc mean +- SD | Bal. acc 95% CI "
-            "| Sens | Spec | PPV 1% / 2% / 5% | AUC vs age+sex (95% CI) |",
+            "| Model | AUC mean +- SD | AUC pooled (95% CI) | Bal. acc mean +- SD "
+            "| Bal. acc 95% CI | Sens | Spec | PPV 1% / 2% / 5% | AUC vs age+sex (95% CI) |",
             "|---|---|---|---|---|---|---|---|---|",
         ]
         for m in r.models:
@@ -488,10 +639,22 @@ def markdown(reports: list[SetReport], settings: dict) -> str:
                 vs = f"{d:+.2f} ({lo:+.2f} to {hi:+.2f})" + (" better" if m.beats_age_sex else "")
             ppv = " / ".join(f"{v:.3f}" for v in m.ppv.values())
             lines.append(
-                f"| {m.model} | {m.auc_mean:.2f} +- {m.auc_sd:.2f} | {_fmt_ci(m.auc_ci)} "
+                f"| {m.model} | {m.auc_mean:.2f} +- {m.auc_sd:.2f} "
+                f"| {m.auc_pooled if m.auc_pooled is not None else float('nan'):.2f} "
+                f"({_fmt_ci(m.auc_ci)}) "
                 f"| {m.bal_acc_mean:.2f} +- {m.bal_acc_sd:.2f} | {_fmt_ci(m.bal_acc_ci)} "
                 f"| {m.sensitivity:.2f} | {m.specificity:.2f} | {ppv} | {vs} |"
             )
+        if r.comparisons:
+            lines += ["", "Does the main model beat each part alone (same people, SO4)?", ""]
+            for c in r.comparisons:
+                lo, hi = c["ci"]
+                lines.append(
+                    f"- {c['model']} vs {c['against']}: AUC {c['auc_difference']:+.3f} "
+                    f"(95% CI {lo:+.3f} to {hi:+.3f}); per repeat {c['per_repeat_mean']:+.3f} "
+                    f"+- {c['per_repeat_sd']:.3f}, better in {c['repeats_better']} of "
+                    f"{c['repeats']} repeats -> **{c['verdict']}**"
+                )
         lines += ["", "Controls:", ""]
         for g, gate in r.site_gate.items():
             lines.append(
@@ -509,7 +672,9 @@ def markdown(reports: list[SetReport], settings: dict) -> str:
         lines.append("")
     lines.append(
         "Balanced accuracy uses a 0.5 probability threshold. PPV is computed from sensitivity "
-        "and specificity at screening prevalence, not at the research-set prevalence."
+        "and specificity at screening prevalence, not at the research-set prevalence. "
+        "'AUC pooled' is the AUC of each person's score averaged over the repeats; the 95% CIs "
+        "are computed on it. Inputs, their fingerprints and all settings: manifest.json."
     )
     return "\n".join(lines) + "\n"
 
@@ -575,6 +740,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--min-batch", type=int, default=MIN_BATCH)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--events-url", default=None, help="send progress to a remote dashboard")
+    ap.add_argument(
+        "--harmonisation",
+        choices=HARMONISATION_MODES,
+        default="strict",
+        help="strict (default, the only quotable one); leaky_dx, leaky, none are the leakage "
+        "experiment: ComBat fitted on everyone (with / without diagnosis), or no ComBat",
+    )
     args = ap.parse_args(argv)
 
     sets = load_all(args.labels, args.features, args.min_batch)
@@ -583,10 +755,26 @@ def main(argv: list[str] | None = None) -> int:
         print("error: no feature tables found for the requested sets", file=sys.stderr)
         return 2
     stamp = time.strftime("%Y%m%d_%H%M%S")
+    if args.harmonisation != "strict":
+        stamp += f"_leak_{args.harmonisation}"
+        print(LEAKAGE_WARNING.format(mode=args.harmonisation))
     out_dir = args.out or RESULTS / stamp
+    from versioning import code_state, manifest, read_manifest, write_manifest
+
+    feature_tables = {
+        m: args.features / f"{m}_features.csv"
+        for m in ("t1", "dti")
+        if (args.features / f"{m}_features.csv").exists()
+    }
+    feature_manifests = {m: read_manifest(p) for m, p in feature_tables.items()}
     settings = {
         "time": stamp,
         "commit": _commit(),
+        "code_dirty": code_state().get("dirty"),
+        "feature_sets": {
+            m: (fm or {}).get("version", "unknown (no manifest)")
+            for m, fm in feature_manifests.items()
+        },
         "folds": args.folds,
         "repeats": args.repeats,
         "permutations": args.permutations,
@@ -595,6 +783,7 @@ def main(argv: list[str] | None = None) -> int:
         "bootstrap": args.bootstrap,
         "min_batch": args.min_batch,
         "seed": args.seed,
+        "harmonisation": args.harmonisation,
         "lightgbm": LGBM_PARAMS,
     }
     reports, probs = [], {}
@@ -614,6 +803,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.bootstrap,
                 args.seed,
                 recorder=rec,
+                mode=args.harmonisation,
             )
         except Exception as e:
             rec.subject_end(name, "failed", type(e).__name__)
@@ -631,7 +821,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{name}] done ({'valid' if r.valid else 'INVALID'})")
     rec.run_end()
     write_outputs(out_dir, reports, probs, sets, settings)
+    write_manifest(
+        out_dir,
+        manifest(
+            "mri_training",
+            stamp,
+            inputs={
+                "labels": args.labels,
+                **{f"{m}_features": p for m, p in feature_tables.items()},
+            },
+            settings=settings | {"feature_manifests": feature_manifests},
+            counts={
+                r.name: {"people": r.n, "pd": r.n_pd, "features": r.n_features, "valid": r.valid}
+                for r in reports
+            },
+        ),
+    )
     print(f"report: {out_dir / 'report.md'}")
+    if args.harmonisation != "strict":
+        # the controls are expected to catch the leak: report, do not stop
+        for r in reports:
+            print(f"[{r.name}] leakage experiment: controls {'passed' if r.valid else 'FAILED'}")
+        return 0
     try:
         enforce_controls(reports)
     except ResultsInvalid as e:

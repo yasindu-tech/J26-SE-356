@@ -232,3 +232,17 @@ def test_failed_step_is_recorded(tmp_path: Path, atlas: f.Atlas) -> None:
     ends = [e for e in read_events(rec.path) if e["type"] == "step_end"]
     assert r.status == "failed"
     assert [(e["step"], e["ok"]) for e in ends] == [("load", False)]
+
+
+def test_feature_sets_add_the_proposal_regions_and_switch_back() -> None:
+    try:
+        f.use_feature_set("fs2")
+        assert len(f.REGIONS) == 14
+        assert {"L_amygdala", "R_hippocampus", "L_accumbens"} <= set(f.REGIONS)
+        assert len(f.feature_names()) == 14 * 9 + 2
+        f.use_feature_set("fs1")
+        assert len(f.REGIONS) == 8 and len(f.feature_names()) == 8 * 9 + 2
+        with pytest.raises(ValueError, match="unknown feature set"):
+            f.use_feature_set("fs9")
+    finally:
+        f.use_feature_set(f.DEFAULT_FEATURE_SET)

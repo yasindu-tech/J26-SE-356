@@ -64,7 +64,8 @@ _WORDS = {
 }
 LABEL_NAMES = {"label", "target", "y", "diagnosis", "dx", "group", "cohort", "is_pd", "pd"}
 
-_REGION = r"[LR]_(caudate|putamen|pallidum|thalamus)"
+# fs1 regions, plus the fs2 additions (t1_features.FEATURE_SETS)
+_REGION = r"[LR]_(caudate|putamen|pallidum|thalamus|amygdala|hippocampus|accumbens)"
 ALLOWED_PATTERNS = (
     re.compile(rf"^{_REGION}_(csf|grey|white)_frac$"),
     re.compile(rf"^{_REGION}_t1_(mean|median|std|skewness|kurtosis|entropy)$"),
@@ -75,6 +76,8 @@ ALLOWED_PATTERNS = (
     ),
     re.compile(rf"^dti_{_REGION}_md_mean$"),
     re.compile(r"^dti_wm_(fa|md)_median$"),
+    # fs3: substantia nigra (CIT168), probability-weighted
+    re.compile(r"^dti_[LR]_(SN|SNc|SNr)_(fa|md)_wmean$"),
 )
 DEMOGRAPHICS = {"age", "sex"}
 

@@ -231,3 +231,112 @@ def test_column_combat_cannot_fit_is_left_out_and_reported() -> None:
     assert "R_pallidum_csf_frac (4)" in tm.markdown(
         [report], {"time": "t", "commit": "c", "folds": 4, "repeats": 1}
     )
+
+
+def test_model_comparison_says_better_only_when_the_whole_ci_is_above_zero() -> None:
+    rng = np.random.default_rng(1)
+    y = np.tile([0, 1], 100)
+    strong = np.stack([y * 2.0 + rng.normal(size=y.size) for _ in range(5)])
+    weak = np.stack([y * 0.2 + rng.normal(size=y.size) for _ in range(5)])
+    twin = strong + rng.normal(scale=0.01, size=strong.shape)
+    probs = {"lgbm_t1dti": strong, "lgbm_t1": weak, "lgbm_dti": twin}
+    out = {
+        c["against"]: c
+        for c in tm.compare_models(y, probs, tm.COMPARISONS["paired"], n_boot=300, seed=0)
+    }
+    assert out["lgbm_t1"]["verdict"] == "better" and out["lgbm_t1"]["ci"][0] > 0
+    assert out["lgbm_dti"]["verdict"] == "no clear difference"
+    assert "best_single" not in out  # missing models are skipped, not invented
+    assert out["lgbm_t1"]["repeats"] == 5
+
+
+# --- leakage experiment (harmonisation modes other than "strict") -------------------------
+
+
+def test_leaky_modes_fit_combat_on_everyone_and_leaky_dx_uses_the_diagnosis(monkeypatch) -> None:
+    # what each mode lets ComBat see; how much that inflates a score is what the experiment
+    # measures on real data (with balanced synthetic scanners there is little to leak)
+    seen = []
+    real_fit = harmonise.ComBat.fit
+
+    def spy(self, x, batch, covariates=None):
+        seen.append((len(x), None if covariates is None else np.asarray(covariates)))
+        return real_fit(self, x, batch, covariates)
+
+    monkeypatch.setattr(tm.ComBat, "fit", spy)
+    d = cohort(n=40)
+    train, test = np.arange(30), np.arange(30, 40)
+
+    seen.clear()
+    tm.harmonise_fold(d, train, test, mode="strict")
+    assert seen[0][0] == 30 and seen[0][1].shape[1] == 2  # training people only; age, sex
+
+    seen.clear()
+    tm.harmonise_fold(d, train, test, mode="leaky")
+    assert seen[0][0] == 40 and seen[0][1].shape[1] == 2  # everyone, no diagnosis
+
+    seen.clear()
+    tm.harmonise_fold(d, train, test, mode="leaky_dx")
+    n, cov = seen[0]
+    assert n == 40 and cov.shape[1] == 3
+    assert np.array_equal(cov[:, 2], d.y)  # the diagnosis of every person, test ones too
+
+    seen.clear()
+    h_tr, h_te = tm.harmonise_fold(d, train, test, mode="none")
+    assert not seen  # no ComBat at all
+    assert np.allclose(h_te.to_numpy(), d.features.to_numpy()[test])  # raw features
+
+
+def test_leakage_modes_run_end_to_end_and_strict_numbers_are_unchanged() -> None:
+    d = cohort(n=60, signal=1.0, seed=4)
+    models = {"lgbm_t1": ["t1"]}
+    a = tm.run_cv(d, models, n_splits=4, n_repeats=1)["lgbm_t1"]
+    b = tm.run_cv(d, models, n_splits=4, n_repeats=1, mode="strict")["lgbm_t1"]
+    assert np.allclose(a, b)  # the default is the strict pipeline, unchanged
+    for mode in ("leaky_dx", "leaky", "none"):
+        p = tm.run_cv(d, models, n_splits=4, n_repeats=1, mode=mode)["lgbm_t1"]
+        assert p.shape == (1, d.n) and not np.isnan(p).any()
+
+
+def test_no_harmonisation_fails_the_site_gate() -> None:
+    d = cohort(n=40, signal=2.0)
+    report, _ = tm.run_set(
+        d,
+        n_splits=4,
+        n_repeats=1,
+        n_permutations=10,
+        permutation_repeats=1,
+        gate_permutations=20,
+        n_boot=100,
+        mode="none",
+    )
+    assert not report.site_gate["t1"]["passed"]  # the scanner is still in the features
+
+
+def test_strict_is_the_default_and_unknown_modes_are_refused() -> None:
+    import inspect
+
+    assert inspect.signature(tm.run_set).parameters["mode"].default == "strict"
+    assert inspect.signature(tm.run_cv).parameters["mode"].default == "strict"
+    with pytest.raises(ValueError, match="unknown harmonisation"):
+        tm.harmonise_fold(cohort(), np.arange(20), np.arange(20, 40), mode="careless")
+    with pytest.raises(ValueError, match="per fold"):
+        tm.harmonise_everyone(cohort(), "strict")
+
+
+def test_leakage_report_carries_the_warning() -> None:
+    d = cohort(n=40, signal=2.0)
+    report, _ = tm.run_set(
+        d,
+        n_splits=4,
+        n_repeats=1,
+        n_permutations=10,
+        permutation_repeats=1,
+        gate_permutations=10,
+        n_boot=100,
+        mode="leaky",
+    )
+    md = tm.markdown(
+        [report], {"time": "t", "commit": "c", "folds": 4, "repeats": 1, "harmonisation": "leaky"}
+    )
+    assert "LEAKAGE EXPERIMENT" in md and "Do not quote" in md
