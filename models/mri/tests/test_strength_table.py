@@ -261,3 +261,8 @@ def test_mri_refuses_duplicate_people(tmp_path: Path) -> None:
     df = pd.read_csv(p)
     pd.concat([df, df.head(1)]).to_csv(p, index=False)
     assert mri.main(["--run", str(run), "--sets", "paired", "--out", str(tmp_path / "o")]) == 1
+
+
+def test_tables_carry_the_contract_version_the_combining_rule_reads() -> None:
+    # The fusion rule refuses a table whose contract_version it does not know.
+    assert st.CONTRACT_VERSION == "1.3"

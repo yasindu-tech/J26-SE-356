@@ -1,6 +1,6 @@
 """Strength tables: turn a module's held-out scores into evidence the fusion rule can multiply.
 
-Implements docs/fusion/score-and-strength-table-contract.md (contract v1), Part B and Part E.
+Implements docs/fusion/score-and-strength-table-contract.md (contract v1.3), Part B and Part E.
 A strength table splits the 0-1 score into fixed bands. For each band:
 
     strength = (share of PD people in the band) / (share of healthy people in the band)
@@ -33,7 +33,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
-CONTRACT_VERSION = "1"
+CONTRACT_VERSION = "1.3"  # must match docs/fusion/score-and-strength-table-contract.md
 EDGES: tuple[float, ...] = (
     0.0,
     0.25,
