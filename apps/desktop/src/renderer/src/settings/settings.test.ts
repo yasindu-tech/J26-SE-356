@@ -33,4 +33,12 @@ describe("parseSettings", () => {
     s.mri.eddyProfile = "fast";
     expect(DEFAULT_SETTINGS.mri.eddyProfile).toBe("full");
   });
+
+  it("keeps a clinic rate of 1, 2 or 5 in 100 and defaults any other to 2", () => {
+    expect(DEFAULT_SETTINGS.screening.clinicRate).toBe(2);
+    expect(parseSettings({ screening: { clinicRate: 5 } }).screening.clinicRate).toBe(5);
+    for (const bad of [0, 3, 50, "5", null]) {
+      expect(parseSettings({ screening: { clinicRate: bad } }).screening.clinicRate).toBe(2);
+    }
+  });
 });

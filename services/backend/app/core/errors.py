@@ -107,6 +107,22 @@ class VoiceAnalysisFailedError(AppError):
     status_code, code, message = 503, "VOICE_ANALYSIS_FAILED", "The voice analysis could not run"
 
 
+class ScreeningUnavailableError(AppError):
+    """combine_cli.py could not run (missing, crashed, timed out): no combined result."""
+
+    status_code, code, message = (
+        503,
+        "SCREENING_UNAVAILABLE",
+        "The combined screening result could not be worked out",
+    )
+
+
+class ScreeningRefusedError(AppError):
+    """The combining rule refused the inputs (e.g. a score from a model its table was not built for)."""
+
+    status_code, code, message = 422, "SCREENING_REFUSED", "These results cannot be combined"
+
+
 # Every AppError code, for the parity test against errorCodes.ts.
 ERROR_CODES: tuple[str, ...] = (
     AppError.code,
@@ -123,5 +139,7 @@ ERROR_CODES: tuple[str, ...] = (
     InvalidUploadError.code,
     UploadTooLargeError.code,
     VoiceAnalysisFailedError.code,
+    ScreeningUnavailableError.code,
+    ScreeningRefusedError.code,
     "VALIDATION_ERROR",
 )

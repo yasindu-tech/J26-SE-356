@@ -3,6 +3,7 @@ import { PageHeader } from "../components/PageHeader";
 import { API_BASE_URL, MRI_MAX_UPLOAD_MB } from "../constants/config";
 import type { EddyProfile } from "../mri/mriTypes";
 import { EDDY_PROFILE_LABELS, FAST_EDDY_WARNING } from "../mri/mriView";
+import { CLINIC_RATES, type ClinicRate } from "../screening/screeningView";
 import { DEFAULT_SETTINGS, type Settings, type StartPage } from "../settings/settings";
 import "./Settings.css";
 
@@ -144,6 +145,40 @@ export function SettingsPage({
             <dd className="mono">{MRI_MAX_UPLOAD_MB} MB</dd>
           </div>
         </dl>
+      </section>
+
+      <section className="card" aria-labelledby="settings-screening">
+        <p className="eyebrow">Combined result</p>
+        <h2 className="card__title" id="settings-screening">
+          Screening
+          <InfoTip label="About this setting">
+            The combined result starts from how common Parkinson&rsquo;s is among the people this clinic
+            screens, then each test moves the chance up or down. The result screen also shows the same
+            results at 1, 2 and 5 in 100, whichever you choose here.
+          </InfoTip>
+        </h2>
+
+        <label className="settings__row">
+          <span className="settings__text">
+            <span className="settings__label">People with Parkinson&rsquo;s among those screened</span>
+            <span className="note">
+              The starting chance before any test. Adjusting it for age is not built yet.
+            </span>
+          </span>
+          <select
+            className="mri__input"
+            value={settings.screening.clinicRate}
+            onChange={(e) =>
+              onChange({ ...settings, screening: { clinicRate: Number(e.target.value) as ClinicRate } })
+            }
+          >
+            {CLINIC_RATES.map((rate) => (
+              <option key={rate} value={rate}>
+                {rate} in 100
+              </option>
+            ))}
+          </select>
+        </label>
       </section>
     </div>
   );

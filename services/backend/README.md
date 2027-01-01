@@ -110,6 +110,7 @@ sex (multipart form), and answers `202` with an analysis ID. The analysis runs
 |---|---|
 | `GET /api/v1/mri/analyses` | your analyses, newest first |
 | `GET /api/v1/mri/analyses/{id}` | status and progress: steps, done, current step, note |
+| `POST /api/v1/mri/analyses/{id}/stop` | stop a queued or running analysis: recorded as `failed` ("Stopped by the clinician…") at once; the worker ends the script and everything it started within about a second and deletes what it left. An ended analysis is returned unchanged |
 | `GET /api/v1/mri/analyses/{id}/result` | the `MriResult`: feature vector (raw and harmonised), raw score in log-odds with 95% interval, explanation, model card. `409` until finished |
 
 The upload form also takes an optional `eddy_profile` field: `full` (default) or `fast`. It
@@ -148,6 +149,7 @@ worker (`app/workers/gait_runner.py`); it takes about a minute.
 |---|---|
 | `GET /api/v1/gait/analyses` | your analyses, newest first |
 | `GET /api/v1/gait/analyses/{id}` | status (`scored`, `abstained` with the reason, `failed`) and elapsed time |
+| `POST /api/v1/gait/analyses/{id}/stop` | stop a queued or running analysis: recorded as `failed` ("Stopped by the clinician…") at once; the worker ends the script and everything it started within about a second and deletes what it left. An ended analysis is returned unchanged |
 | `GET /api/v1/gait/analyses/{id}/result` | the `GaitResult` (`gait-result/1`). `409` until finished |
 | `GET /api/v1/gait/analyses/{id}/overlay` | `video/mp4`: the walk with the skeleton and heel strikes drawn on it. `404` if none |
 
@@ -169,6 +171,7 @@ field `file`), an optional `target` (`ge2`, the primary study target, or `ge1`) 
 |---|---|
 | `GET /api/v1/tapping/analyses` | your analyses, newest first |
 | `GET /api/v1/tapping/analyses/{id}` | status (`scored`, `abstained` with the reason, `failed`) and elapsed time |
+| `POST /api/v1/tapping/analyses/{id}/stop` | stop a queued or running analysis: recorded as `failed` ("Stopped by the clinician…") at once; the worker ends the script and everything it started within about a second and deletes what it left. An ended analysis is returned unchanged |
 | `GET /api/v1/tapping/analyses/{id}/result` | the `TappingResult` (`tapping-result/1`): score, contributions, curves, one-page PDF (base64). `409` until finished |
 
 - The video is saved under its analysis ID (its own name is never kept) in
@@ -200,6 +203,31 @@ the reasons. It runs `models/voice/src/analyze_audio.py` in a separate process
   MP3/M4A need `ffmpeg` on the PATH.
 - **Settings:** `VOICE_WORK_DIR`, `VOICE_PYTHON`, `VOICE_SCRIPT`, `VOICE_MODEL` (`audio` or
   `uci`), `VOICE_MAX_UPLOAD_MB` (50), `VOICE_TIMEOUT_SECONDS` (120).
+
+## Combined screening result
+
+`POST /api/v1/screening/combine` takes one patient's module scores (JSON: `tests`, each with
+`module`, `usable`, `score` 0-1, `reason`, `model_version`, `sub_model`, and `starting_chance`,
+the clinic's rate) and answers `200` with the combined result of the combining rule
+(`models/fusion/src/evidence_rule.py`): the chance with its 95% range, where it could land if the
+missing tests were done, each test's strength, what was not counted, and the same result at 1, 2
+and 5 in 100. It runs `models/fusion/src/combine_cli.py` in a separate process
+(`app/workers/screening_runner.py`) so the backend itself needs no numpy; it takes well under a
+second.
+
+- Strength tables are read from `models/*/artifacts/**/strength_table*.json` (git-ignored; each
+  module shares its table with the model it belongs to). A module without a table is listed as
+  not counted; it is never counted as normal.
+- No decision is given until both referral lines are set (`REFERRAL_LINE_LOW`,
+  `REFERRAL_LINE_HIGH`, final chances with 0 < low < high < 1). They are agreed with the
+  supervisors and a neurologist; until then the result says the lines are not set.
+- Nothing is stored; an audit entry (`screening_combine`) records which modules counted (no
+  scores, no names).
+- `422 SCREENING_REFUSED`: the rule refused the inputs (for example a score from a model its table
+  was not built for: rebuild the table). `503 SCREENING_UNAVAILABLE`: the combining step could not
+  run (models/fusion or numpy missing, timeout).
+- **Settings:** `FUSION_PYTHON`, `FUSION_SCRIPT`, `FUSION_TABLES_ROOT`, `FUSION_TABLE_PATTERN`,
+  `REFERRAL_LINE_LOW`, `REFERRAL_LINE_HIGH`, `FUSION_TIMEOUT_SECONDS` (30).
 
 ## Database migrations
 

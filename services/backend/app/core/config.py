@@ -77,6 +77,19 @@ class Settings(BaseSettings):
     voice_max_upload_mb: int = 50
     voice_timeout_seconds: float = 120.0
 
+    # The combined screening result (models/fusion/src/combine_cli.py runs as a separate process,
+    # so the backend needs no numpy). Strength tables are found under each module's git-ignored
+    # artifacts folder (docs/fusion/score-and-strength-table-contract.md). The two referral lines
+    # stay unset until the supervisors and a neurologist agree them: until then the result shows
+    # the chance and says the lines are not set, and never gives a decision.
+    fusion_python: str = sys.executable  # interpreter with numpy (the models/fusion dependencies)
+    fusion_script: Path = REPO_ROOT / "models" / "fusion" / "src" / "combine_cli.py"
+    fusion_tables_root: Path = REPO_ROOT / "models"
+    fusion_table_pattern: str = "*/artifacts/**/strength_table*.json"
+    referral_line_low: float | None = None  # final chance below it: no referral needed
+    referral_line_high: float | None = None  # final chance at or above it: refer to a specialist
+    fusion_timeout_seconds: float = 30.0
+
 
 @lru_cache
 def get_settings() -> Settings:

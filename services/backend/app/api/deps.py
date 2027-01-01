@@ -83,3 +83,17 @@ def get_voice_runner():  # noqa: ANN201 (returns the app-wide VoiceRunner)
 
         _voice_runner = SubprocessVoiceRunner(get_settings())
     return _voice_runner
+
+
+_screening_runner = None
+
+
+def get_screening_runner():  # noqa: ANN201 (returns the app-wide ScreeningRunner)
+    """The runner for the combined screening result (tests override this dependency)."""
+    global _screening_runner
+    if _screening_runner is None:
+        from app.core.config import get_settings
+        from app.workers.screening_runner import SubprocessScreeningRunner
+
+        _screening_runner = SubprocessScreeningRunner(get_settings())
+    return _screening_runner
